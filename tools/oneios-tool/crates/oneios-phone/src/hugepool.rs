@@ -546,6 +546,12 @@ pub fn early_report(pool: u32, mem_available_mib: u32, floor_mb: u32) -> String 
     s
 }
 
+/// Refusals of a grow that pass by themselves seconds after the phone's start (early asks again): One UI's framework
+/// not running yet, an acquire in flight, the module busy.
+pub fn early_waits_for(error: &str) -> bool {
+    ["One UI's framework is not running", "an acquire run is in flight", "the module is busy"].iter().any(|w| error.contains(w))
+}
+
 /// `phone hugepool early`'s options.
 pub struct Early {
     pub want: u32,
@@ -593,7 +599,28 @@ pub fn early(adb: &Adb, ko: &str, kapi_check: &str, out: &str, e: &Early) -> Res
         if pool >= e.want {
             break;
         }
-        grow_keep(adb, e.want, 3, e.limit, out, e.ui_needs_mib + e.floor_mb)?;
+        // Seconds after the phone's start a cycle may be refused: One UI's framework not up yet, or the module's own
+        // refill still running toward the want. Those pass by themselves: asked again for two minutes. Any other end of
+        // a cycle is said, and what the pool holds is still reported.
+        let t0 = Instant::now();
+        let ran = loop {
+            match grow_keep(adb, e.want, 3, e.limit, out, e.ui_needs_mib + e.floor_mb) {
+                Ok(()) => break Ok(()),
+                Err(err) if early_waits_for(&format!("{err:#}")) && t0.elapsed() < Duration::from_secs(120) => {
+                    println!("early: grow {n} not yet ({err:#}); again in 10 s");
+                    std::thread::sleep(Duration::from_secs(10));
+                }
+                Err(err) => break Err(err),
+            }
+        };
+        if let Err(err) = ran {
+            let (p, a) = pool_and_memory(adb).unwrap_or((pool, avail));
+            let report = early_report(p, a, e.floor_mb);
+            println!("early: grow {n} did not run to its end: {err:#}");
+            print!("{report}");
+            fs::write(Path::new(out).join("early.txt"), format!("{log}grow {n}: {err:#}\n{report}"))?;
+            return Err(err);
+        }
         let _ = fs::copy(Path::new(out).join("cycle.log"), Path::new(out).join(format!("early-grow-{n}.log")));
         let (after, a) = pool_and_memory(adb)?;
         let gain = after.saturating_sub(pool);
@@ -703,6 +730,8 @@ mod tests {
         assert_eq!((image_pages(5632), image_pages(6144), image_pages(8192)), (2800, 3056, 4080));
         let r = early_report(2857, 1100, 800);
         assert!(r.contains("holds now is 5632 MiB (2800 pages); 6144 MiB lacks 199 pages") && r.contains("Android has 1100 MiB"));
+        assert!(early_waits_for("the cycle did not end well: refused One UI's framework is not running") && early_waits_for("the module is busy (active_vms Some(\"0\"), acquire_active Some(\"1\"))"));
+        assert!(!early_waits_for("the cycle did not end well: failsafe One UI's system_server did not start in 90 s"));
         assert!(early_report(100, 5000, 800).contains("no Image fits yet") && !early_report(4090, 600, 800).contains("lacks"));
         let plain = cycle_script(64, 3, 180);
         assert!(plain.contains("\nKEEP=0\n") && !plain.contains("__"));
