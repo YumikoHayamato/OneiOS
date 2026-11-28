@@ -521,12 +521,53 @@ pub enum HugepoolCommand {
         /// new boot order. It bounds what the pool may take, not what it takes: vm-boot asks --host-keep-mib at each boot
         #[arg(long, value_name = "MIB")]
         system_reserve_mb: Option<u32>,
-        /// take24, with a large --want (the pool taken at load, seconds after the phone's start, while the 2 MiB blocks are
-        /// still whole): the want is lowered on the phone to what leaves MIB of MemAvailable to Android, which goes on
-        /// starting until vm-boot stops it ((MemAvailable - MIB) / 2 pages, 64 at least). Without it the want is taken as
-        /// given, and a want Android cannot spare stalls the phone (a forced restart; nothing is kept on it)
+        /// Not used any more (take25): it cut the want at load to (MemAvailable - MIB) / 2 pages, a few pages seconds after
+        /// the phone's start, while the want is what the module's refill works toward for minutes. Taken and reported only.
+        /// Android's floor is --android-floor-mib here and in `hugepool early`
         #[arg(long, value_name = "MIB")]
         leave_mib: Option<u32>,
+        /// take25: the module's brake (its acquire_mem_floor_mb; 512 when not given): its sweeps stop while Android's
+        /// MemAvailable is under MIB
+        #[arg(long, value_name = "MIB")]
+        android_floor_mib: Option<u32>,
+    },
+    /// take25, right after the phone's start and root: `load` with the whole want and Android's floor, then `grow` cycles
+    /// (One UI's framework stopped, the cache dropped, the acquire, One UI started) while each still adds pages, each
+    /// bounded by what One UI takes back when it starts; then the Images the pool holds. With the module loaded already:
+    /// the grows only. Nothing is kept on the phone (the module lives in memory)
+    Early {
+        /// The module (scripts/hugepage/build.sh)
+        #[arg(long, value_name = "FILE", default_value = "/mnt/tkg-build/oneios/hugepage/out/android15-6.6.ko")]
+        ko: String,
+        /// Its preflight, built for the PC by the same script
+        #[arg(long, value_name = "FILE", default_value = "/mnt/tkg-build/oneios/hugepage/out/kapi_check")]
+        kapi_check: String,
+        /// The pool's want, in pages of 2 MiB (3820: the module's table with --system-reserve-mb 3072)
+        #[arg(long, value_name = "N", default_value_t = 3820)]
+        want: u32,
+        /// The module's system_reserve_mb (as `load`'s): the bound of its table
+        #[arg(long, value_name = "MIB", default_value_t = 3072)]
+        system_reserve_mb: u32,
+        /// Android's floor: the module's sweeps stop while MemAvailable is under MIB, and a grow leaves it above what One
+        /// UI takes back (take24's session ran One UI at about 1100 MiB available; under about 512 the phone stalls)
+        #[arg(long, value_name = "MIB", default_value_t = 800)]
+        android_floor_mib: u32,
+        /// What One UI's framework takes when it starts again after a grow (take24's session: 3410 MiB available with it
+        /// down, 1106 with it up)
+        #[arg(long, value_name = "MIB", default_value_t = 2300)]
+        ui_needs_mib: u32,
+        /// Grow cycles at most (each stops One UI for some seconds and starts it: about a minute and a half)
+        #[arg(long, value_name = "N", default_value_t = 3)]
+        grows: u32,
+        /// No other grow after one that added fewer pages than this
+        #[arg(long, value_name = "PAGES", default_value_t = 48)]
+        min_gain: u32,
+        /// Seconds One UI may be down in a grow before its failsafe starts it (90..600)
+        #[arg(long, value_name = "SECONDS", default_value_t = 180)]
+        limit: u32,
+        /// Where the files go (load.txt, cycle.sh, early-grow-N.log, early.txt)
+        #[arg(long, value_name = "DIR", default_value = "phone-hugepool")]
+        out: String,
     },
     /// One UI's framework stopped (as the switch stops it), the file cache dropped, the pool's want raised to N and its
     /// acquire pressed, One UI started again (as the return starts it): a script on the phone, detached, with a
@@ -719,9 +760,16 @@ pub fn main(cli: Cli) -> i32 {
         Command::Hugeblocks { free } => Adb::connect(serial).and_then(|adb| vmprobe::hugeblocks(&adb, free)),
         Command::Hugepool { command } => Adb::connect(serial).and_then(|adb| match command {
             HugepoolCommand::Status => hugepool::status(&adb),
-            HugepoolCommand::Load { ko, kapi_check, want, out, samfor12, system_reserve_mb, leave_mib } => {
-                hugepool::load_full(&adb, if samfor12 { hugepool::KO_SAMFOR12 } else { &ko }, &kapi_check, want, &out, system_reserve_mb, leave_mib)
+            HugepoolCommand::Load { ko, kapi_check, want, out, samfor12, system_reserve_mb, leave_mib, android_floor_mib } => {
+                hugepool::load_full(&adb, if samfor12 { hugepool::KO_SAMFOR12 } else { &ko }, &kapi_check, want, &out, system_reserve_mb, leave_mib, android_floor_mib)
             }
+            HugepoolCommand::Early { ko, kapi_check, want, system_reserve_mb, android_floor_mib, ui_needs_mib, grows, min_gain, limit, out } => hugepool::early(
+                &adb,
+                &ko,
+                &kapi_check,
+                &out,
+                &hugepool::Early { want, reserve_mb: system_reserve_mb, floor_mb: android_floor_mib, ui_needs_mib, grows, min_gain, limit },
+            ),
             HugepoolCommand::Grow { want, mode, limit, out } => hugepool::grow(&adb, want, mode, limit, &out),
             HugepoolCommand::Acquire { want, mode, seconds } => hugepool::acquire(&adb, want, mode, seconds),
             HugepoolCommand::Unload => hugepool::unload(&adb),
@@ -888,6 +936,13 @@ mod cli_tests {
         let t = T::try_parse_from(["t", "hugepool", "load"]).unwrap();
         assert!(matches!(t.c, Command::Hugepool { command: HugepoolCommand::Load { system_reserve_mb: None, .. } }));
         assert_eq!(hugepool::insmod_line_with(64, 9, "", Some(3072)), format!("{} system_reserve_mb=3072", hugepool::insmod_line(64, 9, "")));
+        // take25: `hugepool early` with its defaults, and a session of two hours
+        let t = T::try_parse_from(["t", "hugepool", "early"]).unwrap();
+        let Command::Hugepool { command: HugepoolCommand::Early { want, system_reserve_mb, android_floor_mib, ui_needs_mib, grows, min_gain, limit, .. } } = t.c else { panic!() };
+        assert_eq!((want, system_reserve_mb, android_floor_mib, ui_needs_mib, grows, min_gain, limit), (3820, 3072, 800, 2300, 3, 48, 180));
+        let t = T::try_parse_from(["t", "vm-boot", "--seconds", "7200"]).unwrap();
+        assert!(matches!(t.c, Command::VmBoot { seconds: 7200, .. }));
+        assert!(vmboot::SECONDS_MAX >= 7200);
     }
 
     #[test]

@@ -1553,11 +1553,15 @@ pub fn stop(adb: &Adb) -> Result<()> {
 }
 
 /// `phone vm-boot`.
+/// take25: the longest session vm-boot takes (3600 before: take24's session ended at its hour in the middle of a test).
+/// The takeover's failsafe and the tool's own wait follow --seconds.
+pub const SECONDS_MAX: u32 = 14400;
+
 pub fn vm_boot(adb: &Adb, image: &str, out: &str, o: &Options) -> Result<()> {
     let data = fs::read(image).with_context(|| format!("cannot read {image} (runtime/loader's xnuloader-crosvm makes it)"))?;
     let l = label(&data).context("no `oneios-crosvm ram-mib=N cpus=N` label at 0x100: not an Image of xnuloader-crosvm")?;
-    if !(5..=3600).contains(&o.seconds) || !(1..=8).contains(&l.cpus) || !(2..=1024).contains(&l.swiotlb) {
-        bail!("--seconds 5..3600; the Image's vCPUs 1..8, its pool 2..1024 MiB");
+    if !(5..=SECONDS_MAX).contains(&o.seconds) || !(1..=8).contains(&l.cpus) || !(2..=1024).contains(&l.swiotlb) {
+        bail!("--seconds 5..{SECONDS_MAX}; the Image's vCPUs 1..8, its pool 2..1024 MiB");
     }
     if o.takeover_swappiness.is_some_and(|v| v > 200) || (o.takeover_swappiness.is_some() && !o.takeover) {
         bail!("--takeover-swappiness N: 0 to 200, with --takeover");

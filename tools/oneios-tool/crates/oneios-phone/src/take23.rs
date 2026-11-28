@@ -86,7 +86,7 @@ pub const MAX_RAM_MIB: u32 = 8192;
 /// and after: meminfo's kernel memory, the free blocks by kind and order and the 2 MiB blocks by kind (/proc/pagetypeinfo),
 /// the module's counters, and `--pagecensus`'s lines (which kind of page refuses how many windows).
 /// The module takes a window only when nothing in it is unmovable (gh_a_candidate_range), so a fill that stops short with
-/// memory free stopped on fragmentation: the census says by what. The earlier lever is `hugepool load --want N --leave-mib M`
+/// memory free stopped on fragmentation: the census says by what. The earlier lever is `hugepool early` (take25; take24: `hugepool load --want N`)
 /// (the pool taken seconds after the phone's start, before the kernel's own pages spread).
 ///
 /// The choice: a candidate is taken when (a) the module's table holds its pages, (b) the pool has them, (c) Android keeps
@@ -196,7 +196,7 @@ done <<'ONEIOS_PICK'
 __LIST__ONEIOS_PICK
 if [ -z "$RAM" ]; then
   echo "pick: no Image fits: memory $(mem_line); $(stat_line)"
-  echo "pick: the pool gives no page back to Android (the module's shrink is not used): when it is Android's memory that is short, a smaller want at hugepool load (--leave-mib) or a lower --host-keep-mib"
+  echo "pick: the pool gives no page back to Android (the module's shrink is not used): when it is Android's memory that is short, a smaller --want at hugepool early or load, or a lower --host-keep-mib"
   end "refused memory: no Image of the list fits with $KEEP MiB left to Android"; exit 1
 fi
 # Pages the pool has beyond this VM's stay in it: giving them back would be the module's shrink (a lower pool_want), which no

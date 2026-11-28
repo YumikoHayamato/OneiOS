@@ -7,6 +7,9 @@
 //! - `load --want N`: the module's own ABI preflight on the PC (its `kapi_check` on the phone's BTF, for the phone's
 //!   kernel version), the .ko pushed and checked, a `sync`, then `insmod ... pool_want=N disable_kapi=...` beside
 //!   One UI: the pool fills from what is free now. Its CMA side stays off.
+//! - `early`: `load` and then `grow`, in one command for the moments after the phone's start (take25): the module with
+//!   a large want and Android's floor (the module's acquire_mem_floor_mb), then grow cycles while each still adds
+//!   pages, each bounded by what One UI needs to start again; a report of the Images the pool holds.
 //! - `grow --want N`: One UI's framework stopped as oneios_switch.sh stops it (zygote held stopped, Samsung's software
 //!   watchdog fed), the file cache dropped, the pool's want raised and its acquire pressed while the RAM One UI held
 //!   is free, then One UI started again as oneios_return.sh starts it (zygote's own restart list by hand). A script
@@ -30,6 +33,8 @@ pub const DIR: &str = "/data/local/tmp/oneios-hugepool";
 pub const RESERVE_MIN_MB: u32 = 2048;
 /// take23: the most pool pages a want may ask for (4096 = 8 GiB; 3072 before).
 pub const WANT_MAX: u32 = 4096;
+/// take25: the least floor `hugepool early` takes for Android's MemAvailable (the module's own acquire_mem_floor_mb).
+pub const FLOOR_MIN_MB: u32 = 512;
 pub const PARAMS: &str = "/sys/module/gh_hugepage_reserve/parameters";
 pub const KO: &str = "/data/local/tmp/oneios-hugepool/gh_hugepage_reserve.ko";
 /// take18's alternative module on the PC (`hugepool load --samfor12`; scripts/hugepage/build.sh WORK samfor12): samfor12's
@@ -83,9 +88,18 @@ pub fn insmod_line(want: u32, pb_order: u32, disable_kapi: &str) -> String {
 /// about 2500 pages (5 GiB): the "2560 pages" no session got past. `reserve_mb` (hugepool load --system-reserve-mb) is that
 /// parameter; None: the module's own. It bounds what the pool MAY take, not what it takes (pool_want and the acquire do).
 pub fn insmod_line_with(want: u32, pb_order: u32, disable_kapi: &str, reserve_mb: Option<u32>) -> String {
+    insmod_line_floor(want, pb_order, disable_kapi, reserve_mb, None)
+}
+
+/// take25: with `floor_mb`, the module's own brake (acquire_mem_floor_mb, 512 when not given): its sweeps stop while
+/// Android's MemAvailable is under it. It is what keeps a large want from starving One UI beside the pool.
+pub fn insmod_line_floor(want: u32, pb_order: u32, disable_kapi: &str, reserve_mb: Option<u32>, floor_mb: Option<u32>) -> String {
     let mut s = format!("insmod {KO} pool_want={want} pageblock_order_val={pb_order} migrate_cma_val=-1 pool_want_with_cma=0");
     if let Some(mb) = reserve_mb {
         s += &format!(" system_reserve_mb={mb}");
+    }
+    if let Some(mb) = floor_mb {
+        s += &format!(" acquire_mem_floor_mb={mb}");
     }
     if !disable_kapi.is_empty() {
         s += &format!(" disable_kapi={disable_kapi}");
@@ -114,25 +128,22 @@ pub fn load(adb: &Adb, ko: &str, kapi_check: &str, want: u32, out: &str) -> Resu
 
 /// `phone hugepool load --system-reserve-mb N` (insmod_line_with).
 pub fn load_with(adb: &Adb, ko: &str, kapi_check: &str, want: u32, out: &str, reserve_mb: Option<u32>) -> Result<()> {
-    load_full(adb, ko, kapi_check, want, out, reserve_mb, None)
+    load_full(adb, ko, kapi_check, want, out, reserve_mb, None, None)
 }
 
-/// take24: the lines around the insmod. `leave_mib` (hugepool load --leave-mib): the want is lowered on the phone to
-/// (MemAvailable - leave) / 2 pages, 64 at least. Always: Android's memory and its free blocks by order before and after,
-/// with the uptime (the pool's pages come from blocks of 2 MiB that are free at that moment: how many there are is the
-/// whole question).
+/// take24: the lines around the insmod: Android's memory and its free blocks by order before and after, with the uptime.
+/// take25: `leave_mib` (hugepool load --leave-mib) lowers nothing any more. It took the want for what the insmod grabs
+/// at once and cut it to (MemAvailable - leave) / 2 pages; but the want is the target the module's refill works toward
+/// for minutes, as the start of One UI frees blocks, and seconds after the phone's start MemAvailable is small: the
+/// cut left a pool of a few pages. What Android keeps is the module's brake (acquire_mem_floor_mb: hugepool early).
 pub fn load_lines(line: &str, want: u32, leave_mib: Option<u32>) -> String {
     let mem = "mem() { echo \"load: $1: uptime $(cut -d' ' -f1 /proc/uptime) s; $(grep -E '^(MemFree|MemAvailable|CmaFree):' /proc/meminfo | tr -s ' ' | tr '\\n' ' '); free blocks by order: $(tr -s ' ' < /proc/buddyinfo | tr '\\n' ';')\"; }\n";
     let mut s = String::from(mem);
     s += "mem before\n";
     let line = match leave_mib {
         Some(leave) => {
-            s += &format!(
-                "ma=$(sed -n 's/^MemAvailable: *\\([0-9]*\\).*/\\1/p' /proc/meminfo); ma=$((${{ma:-0}} / 1024))\n\
-                 W={want}; r=$(( (ma - {leave}) / 2 )); [ $r -ge 64 ] || r=64; [ $W -le $r ] || W=$r\n\
-                 echo \"load: Android has $ma MiB available: the want is $W pages of the {want} asked ({leave} MiB left to Android while it starts)\"\n"
-            );
-            line.replace(&format!("pool_want={want} "), "pool_want=$W ")
+            s += &format!("echo \"load: --leave-mib {leave} lowers nothing any more: the want stays {want} pages (the module's acquire_mem_floor_mb is Android's floor)\"\n");
+            line.to_string()
         }
         None => line.to_string(),
     };
@@ -140,10 +151,11 @@ pub fn load_lines(line: &str, want: u32, leave_mib: Option<u32>) -> String {
     s
 }
 
-/// `phone hugepool load` with every option (load_with, and take24's --leave-mib: load_lines).
-pub fn load_full(adb: &Adb, ko: &str, kapi_check: &str, want: u32, out: &str, reserve_mb: Option<u32>, leave_mib: Option<u32>) -> Result<()> {
-    if leave_mib.is_some_and(|mb| !(1024..=8192).contains(&mb)) {
-        bail!("--leave-mib: 1024 to 8192 MiB");
+/// `phone hugepool load` with every option (load_with, take24's --leave-mib: load_lines, take25's floor: insmod_line_floor).
+#[allow(clippy::too_many_arguments)]
+pub fn load_full(adb: &Adb, ko: &str, kapi_check: &str, want: u32, out: &str, reserve_mb: Option<u32>, leave_mib: Option<u32>, floor_mb: Option<u32>) -> Result<()> {
+    if floor_mb.is_some_and(|mb| !(FLOOR_MIN_MB..=4096).contains(&mb)) {
+        bail!("--android-floor-mib: {FLOOR_MIN_MB} to 4096 MiB (under about 512 MiB of MemAvailable the phone stalls)");
     }
     if reserve_mb.is_some_and(|mb| !(RESERVE_MIN_MB..=6144).contains(&mb)) {
         bail!("--system-reserve-mb: {RESERVE_MIN_MB} to 6144 MiB (the module's own is 6144; what Android keeps is asked again at each vm-boot, --host-keep-mib)");
@@ -185,7 +197,7 @@ pub fn load_full(adb: &Adb, ko: &str, kapi_check: &str, want: u32, out: &str, re
     if pb != 9 {
         bail!("the phone's page block order is {pb}, not 9: not loading the module");
     }
-    let line = insmod_line_with(want, pb, &disable, reserve_mb);
+    let line = insmod_line_floor(want, pb, &disable, reserve_mb, floor_mb);
     println!("load: {} bytes, sha256 {sha}; {line}", data.len());
     let script = format!(
         "got=$(sha256sum {KO} | cut -d' ' -f1); [ \"$got\" = \"{sha}\" ] || {{ echo \"sha256 $got, not {sha}\"; exit 1; }}\n{}",
@@ -221,7 +233,17 @@ pub fn ui_stop() -> &'static str {
 /// `grow`'s script on the phone. WANT pages of 2 MiB, acquire MODE (2 sweep + reclaim, 3 sweep + per-window evict),
 /// LIMIT seconds of One UI down before the failsafe starts it.
 pub fn cycle_script(want: u32, mode: u32, limit: u32) -> String {
-    CYCLE.replace("__WANT__", &want.to_string()).replace("__MODE__", &mode.to_string()).replace("__LIMIT__", &limit.to_string())
+    cycle_script_keep(want, mode, limit, 0)
+}
+
+/// take25: with `keep_mib` above 0 the cycle lowers its want, with One UI down and the cache dropped, to what leaves
+/// KEEP MiB of MemAvailable: what One UI takes when it starts again plus Android's floor. Never under the pool's pages.
+pub fn cycle_script_keep(want: u32, mode: u32, limit: u32, keep_mib: u32) -> String {
+    CYCLE
+        .replace("__WANT__", &want.to_string())
+        .replace("__MODE__", &mode.to_string())
+        .replace("__LIMIT__", &limit.to_string())
+        .replace("__KEEP__", &keep_mib.to_string())
 }
 
 /// The cycle (POSIX sh for Android's mksh). Its helpers are this file run again with a word, as oneios_switch.sh's.
@@ -234,6 +256,7 @@ P=/sys/module/gh_hugepage_reserve/parameters
 WANT=__WANT__
 MODE=__MODE__
 LIMIT=__LIMIT__
+KEEP=__KEEP__
 exec >>$D/cycle.log 2>&1 </dev/null
 now() { cut -d. -f1 /proc/uptime; }
 say() { echo "$(date +%T) $*"; }
@@ -398,6 +421,16 @@ sync
 echo 3 > /proc/sys/vm/drop_caches
 say "freed: memory $(mem_line)"
 say "freed: $(cat /proc/buddyinfo)"
+if [ $KEEP -gt 0 ]; then
+    # One UI will take its RAM back when it starts: the want leaves it that, and Android's floor (never under the pool's pages)
+    ma=$(sed -n 's/^MemAvailable: *\([0-9]*\).*/\1/p' /proc/meminfo); ma=$((${ma:-0} / 1024))
+    cur=$(sed -n 's/^pool_total=//p' $P/refill_stat); cur=${cur:-0}
+    cap=$((cur + (ma - KEEP) / 2)); [ $cap -ge $cur ] || cap=$cur
+    if [ $WANT -gt $cap ]; then
+        say "want: $WANT lowered to $cap pages: with One UI down Android has $ma MiB available and $KEEP MiB stay (One UI's start and Android's floor)"
+        WANT=$cap
+    fi
+fi
 echo $WANT > $P/pool_want || say "pool_want $WANT refused"
 echo $MODE > $P/acquire || say "acquire $MODE refused"
 # the run starts in the module's worker: its acquire_active may still read 0 for a moment
@@ -417,6 +450,11 @@ start_ui "the pool is grown"
 
 /// `phone hugepool grow`.
 pub fn grow(adb: &Adb, want: u32, mode: u32, limit: u32, out: &str) -> Result<()> {
+    grow_keep(adb, want, mode, limit, out, 0)
+}
+
+/// `grow` with the cycle's KEEP (cycle_script_keep): hugepool early's grows.
+pub fn grow_keep(adb: &Adb, want: u32, mode: u32, limit: u32, out: &str, keep_mib: u32) -> Result<()> {
     if want == 0 || want > WANT_MAX || !(2..=3).contains(&mode) || !(90..=600).contains(&limit) {
         bail!("--want 1..{WANT_MAX}, --mode 2 or 3, --limit 90..600");
     }
@@ -431,7 +469,7 @@ pub fn grow(adb: &Adb, want: u32, mode: u32, limit: u32, out: &str) -> Result<()
     }
     fs::create_dir_all(out).with_context(|| format!("cannot make {out}"))?;
     let local = Path::new(out).join("cycle.sh");
-    fs::write(&local, cycle_script(want, mode, limit))?;
+    fs::write(&local, cycle_script_keep(want, mode, limit, keep_mib))?;
     adb.root_ok(&format!("mkdir -p {DIR} && chmod 777 {DIR} && rm -f {DIR}/cycle.log {DIR}/result\n"), "the cycle's folder")?;
     adb.push(local.to_str().context("path")?, &format!("{DIR}/cycle.sh"))?;
     println!("grow: One UI's framework stops for at most {limit} s while the pool grows to {want} pages of 2 MiB");
@@ -480,6 +518,98 @@ pub fn grow(adb: &Adb, want: u32, mode: u32, limit: u32, out: &str) -> Result<()
         bail!("the cycle did not end well: {result}");
     }
     status(adb)
+}
+
+/// The pool pages an Image of RAM MiB takes (xnuloader-crosvm's shared-RAM layout: all but 32 MiB of it).
+pub fn image_pages(ram_mib: u32) -> u32 {
+    ram_mib / 2 - 16
+}
+
+/// The Images' RAM sizes the recipes make (take24's images.sh), smallest first.
+pub const IMAGE_SIZES: [u32; 8] = [4608, 5120, 5632, 6144, 6656, 7168, 7680, 8192];
+
+/// `early`'s last lines: the largest Image the pool holds now, what the next one lacks, Android's memory beside it.
+pub fn early_report(pool: u32, mem_available_mib: u32, floor_mb: u32) -> String {
+    let fits = IMAGE_SIZES.iter().rev().find(|&&r| image_pages(r) <= pool);
+    let next = IMAGE_SIZES.iter().find(|&&r| image_pages(r) > pool);
+    let mut s = format!("early: the pool has {pool} pages of 2 MiB ({} MiB); ", pool * 2);
+    s += &match fits {
+        Some(r) => format!("the largest Image it holds now is {r} MiB ({} pages)", image_pages(*r)),
+        None => format!("no Image fits yet (the smallest, {} MiB, takes {} pages)", IMAGE_SIZES[0], image_pages(IMAGE_SIZES[0])),
+    };
+    if let Some(r) = next {
+        s += &format!("; {r} MiB lacks {} pages", image_pages(*r) - pool);
+    }
+    s += &format!(
+        "\nearly: Android has {mem_available_mib} MiB available beside it with One UI up (the floor is {floor_mb}); vm-boot fills again after One UI's stop and picks the Image\n"
+    );
+    s
+}
+
+/// `phone hugepool early`'s options.
+pub struct Early {
+    pub want: u32,
+    pub reserve_mb: u32,
+    pub floor_mb: u32,
+    pub ui_needs_mib: u32,
+    pub grows: u32,
+    pub min_gain: u32,
+    pub limit: u32,
+}
+
+fn pool_and_memory(adb: &Adb) -> Result<(u32, u32)> {
+    let r = adb.root_ok(
+        &format!("cat {PARAMS}/refill_stat 2>/dev/null || echo absent; grep '^MemAvailable:' /proc/meminfo\n"),
+        "the pool's state",
+    )?;
+    if r.contains("absent") {
+        bail!("gh_hugepage_reserve is not loaded");
+    }
+    let pool = stat(&r, "pool_total").and_then(|v| v.parse().ok()).context("no pool_total in refill_stat")?;
+    let kb: u32 = r.lines().find_map(|l| l.strip_prefix("MemAvailable:")).and_then(|v| v.split_whitespace().next()).and_then(|v| v.parse().ok()).unwrap_or(0);
+    Ok((pool, kb / 1024))
+}
+
+/// `phone hugepool early` (take25): the proven order of take24's session as one command, for right after the phone's
+/// start. The module loaded with the whole want and Android's floor (when it is not loaded yet); then grow cycles (One
+/// UI's framework stopped, the cache dropped, the acquire, One UI started), each bounded by what One UI takes back,
+/// while a cycle still adds `min_gain` pages; then what the pool holds. Nothing is kept on the phone.
+pub fn early(adb: &Adb, ko: &str, kapi_check: &str, out: &str, e: &Early) -> Result<()> {
+    if !(FLOOR_MIN_MB..=4096).contains(&e.floor_mb) || e.grows > 6 || !(1024..=6144).contains(&e.ui_needs_mib) {
+        bail!("--android-floor-mib {FLOOR_MIN_MB}..4096, --grows 0..6, --ui-needs-mib 1024..6144");
+    }
+    adb.need_root()?;
+    let r = adb.root_ok(&format!("[ -d {PARAMS} ] && echo loaded || echo absent\n"), "the module check")?;
+    if r.contains("absent") {
+        load_full(adb, ko, kapi_check, e.want, out, Some(e.reserve_mb), None, Some(e.floor_mb))?;
+    } else {
+        println!("early: gh_hugepage_reserve is loaded already: its floor set to {} MiB, then the grows", e.floor_mb);
+        adb.root_ok(&format!("echo {} > {PARAMS}/acquire_mem_floor_mb\n", e.floor_mb), "the module's floor")?;
+    }
+    let (mut pool, mut avail) = pool_and_memory(adb)?;
+    println!("early: after the load the pool has {pool} pages, Android {avail} MiB available");
+    let mut log = format!("after the load: pool {pool} pages, MemAvailable {avail} MiB\n");
+    for n in 1..=e.grows {
+        if pool >= e.want {
+            break;
+        }
+        grow_keep(adb, e.want, 3, e.limit, out, e.ui_needs_mib + e.floor_mb)?;
+        let _ = fs::copy(Path::new(out).join("cycle.log"), Path::new(out).join(format!("early-grow-{n}.log")));
+        let (after, a) = pool_and_memory(adb)?;
+        let gain = after.saturating_sub(pool);
+        println!("early: grow {n}: the pool went from {pool} to {after} pages (+{gain}); Android {a} MiB available with One UI up");
+        log += &format!("grow {n}: pool {pool} -> {after} pages (+{gain}), MemAvailable {a} MiB\n");
+        pool = after;
+        avail = a;
+        if gain < e.min_gain {
+            println!("early: under {} pages added: no other grow", e.min_gain);
+            break;
+        }
+    }
+    let report = early_report(pool, avail, e.floor_mb);
+    print!("{report}");
+    fs::write(Path::new(out).join("early.txt"), format!("{log}{report}"))?;
+    Ok(())
 }
 
 /// `acquire`'s script: the want (when given), the module's acquire MODE, then refill_stat every second while
@@ -561,13 +691,24 @@ mod tests {
             format!("insmod {KO} pool_want=64 pageblock_order_val=9 migrate_cma_val=-1 pool_want_with_cma=0")
         );
         assert!(insmod_line(64, 9, "kallsyms_lookup_name").ends_with(" disable_kapi=kallsyms_lookup_name"));
-        // take24: --leave-mib lowers the want on the phone; without it the insmod line is the one given
+        // take25: --leave-mib lowers nothing (take24 cut the want to a few pages with it); the insmod line is the one given
         let line = insmod_line_with(4080, 9, "", Some(3072));
         let plain = load_lines(&line, 4080, None);
         assert!(plain.contains(&format!("\n{line}; rc=$?\n")) && plain.starts_with("mem() {") && plain.ends_with("mem after\n"));
         let left = load_lines(&line, 4080, Some(2560));
-        assert!(left.contains("W=4080; r=$(( (ma - 2560) / 2 )); [ $r -ge 64 ] || r=64; [ $W -le $r ] || W=$r\n"));
-        assert!(left.contains(" pool_want=$W pageblock_order_val=9 ") && !left.contains("pool_want=4080"));
+        assert!(left.contains(&format!("\n{line}; rc=$?\n")) && left.contains("--leave-mib 2560 lowers nothing") && !left.contains("$W"));
+        // take25: Android's floor is the module's own parameter; early's report and the cycle's bound
+        assert!(insmod_line_floor(3820, 9, "x", Some(3072), Some(800)).contains(" system_reserve_mb=3072 acquire_mem_floor_mb=800 disable_kapi=x"));
+        assert_eq!(insmod_line_floor(64, 9, "", None, None), insmod_line(64, 9, ""));
+        assert_eq!((image_pages(5632), image_pages(6144), image_pages(8192)), (2800, 3056, 4080));
+        let r = early_report(2857, 1100, 800);
+        assert!(r.contains("holds now is 5632 MiB (2800 pages); 6144 MiB lacks 199 pages") && r.contains("Android has 1100 MiB"));
+        assert!(early_report(100, 5000, 800).contains("no Image fits yet") && !early_report(4090, 600, 800).contains("lacks"));
+        let plain = cycle_script(64, 3, 180);
+        assert!(plain.contains("\nKEEP=0\n") && !plain.contains("__"));
+        let kept = cycle_script_keep(3820, 3, 180, 3100);
+        assert!(kept.contains("\nKEEP=3100\n") && kept.contains("cap=$((cur + (ma - KEEP) / 2)); [ $cap -ge $cur ] || cap=$cur"));
+        assert!(kept.find("if [ $KEEP -gt 0 ]").unwrap() < kept.find("echo $WANT > $P/pool_want").unwrap());
         assert_eq!(pageblock_order("absent\n6.6.127-x\nPage block order: 9\n"), Some(9));
         assert_eq!(pageblock_order("absent\n6.6.127-x\n"), None);
         assert_eq!(stat("state=idle\npool_avail=12\nactive_vms=0\n", "pool_avail"), Some("12"));
