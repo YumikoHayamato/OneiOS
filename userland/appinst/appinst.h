@@ -5,10 +5,10 @@
 // re-signed app is NOT trusted until the next guest-VM restart. installd validates the signature at install
 // time, so registering before the restart would be rejected.
 //
-//   Phase 1  `appinst install FILE.ipa`  (pre-restart): unzip, thin to arm64e, refuse an encrypted slice,
-//            re-sign ad-hoc at 4 KiB with ldid, compute CDHashes, drop them in the trust inbox for xnuhost to
-//            fold into the owner trust module, place the .app and its container, write a pending marker, then
-//            ask for a guest-VM restart.
+//   Phase 1  `appinst install FILE.ipa`  (pre-restart): unzip, thin to arm64e (fallback arm64), refuse an
+//            encrypted slice, re-sign ad-hoc at 4 KiB in-process (sign.c, CommonCrypto — no external ldid),
+//            compute CDHashes, drop them in the trust inbox for xnuhost to fold into the owner trust module,
+//            place the .app and its container, write a pending marker, then ask for a guest-VM restart.
 //   (restart) xnuhost reads the trust inbox and injects the new CDHashes; TXM now trusts them.
 //   Phase 2  `appinst finalize`  (at boot, before SpringBoard): register each pending app with
 //            installd/LaunchServices now that its signature validates, then clear the marker.
@@ -20,7 +20,6 @@
 #define APPINST_ROOT        "/private/var/oneios/appinst"
 #define APPINST_WORK        APPINST_ROOT "/work"          // temp unzip/sign scratch
 #define APPINST_PENDING     APPINST_ROOT "/pending"       // <bundleid>.plist markers for phase 2
-#define APPINST_LDID        "/private/var/oneios/bin/ldid"// on-device ad-hoc signer (see README)
 
 // The trust inbox: one JSON per app, in exactly the owner-trust-extra shape make-owner-trust-bundle.py reads
 // ({"cdhashes":[...hex...],"category":0}). xnuhost folds every file here into the owner trust module it injects

@@ -18,6 +18,7 @@
 
 #include "appinst.h"
 #include "macho.h"
+#include "sign.h"
 #include "unzip.h"
 
 extern char **environ;
@@ -91,21 +92,6 @@ static void collect_machos(NSString *dir, NSMutableArray<NSString *> *out) {
   }
 }
 
-// ---- ldid ad-hoc sign at 4 KiB (ldid's default page size), optionally with entitlements/identifier ----
-static int ldid_sign(const char *file, const char *ent_xml_path, const char *identifier) {
-  char sflag[PATH_MAX + 2];
-  if (ent_xml_path) snprintf(sflag, sizeof sflag, "-S%s", ent_xml_path);
-  else snprintf(sflag, sizeof sflag, "-S");
-  char iflag[256];
-  const char *argv[6]; int n = 0;
-  argv[n++] = APPINST_LDID;
-  argv[n++] = sflag;
-  if (identifier) { snprintf(iflag, sizeof iflag, "-I%s", identifier); argv[n++] = iflag; }
-  argv[n++] = file;
-  argv[n] = NULL;
-  return run(argv);
-}
-
 static NSString *hex_of(const uint8_t *b, int n) {
   NSMutableString *s = [NSMutableString stringWithCapacity:n * 2];
   for (int i = 0; i < n; i++) [s appendFormat:@"%02x", b[i]];
@@ -174,27 +160,23 @@ int appinst_install(const char *ipa_path) {
 
       BOOL is_main = [m isEqualToString:main_exe];
 
-      // 2) preserve the app's own entitlements on the main executable.
-      char *ent = NULL; size_t ent_len = 0; char ent_path[PATH_MAX]; ent_path[0] = 0;
-      if (is_main) {
-        if (macho_entitlements_xml(mc, &ent, &ent_len) == MACHO_OK && ent) {
-          snprintf(ent_path, sizeof ent_path, "%s/entitlements.plist", work_c);
-          FILE *f = fopen(ent_path, "wb");
-          if (f) { fwrite(ent, 1, ent_len, f); fclose(f); } else ent_path[0] = 0;
-        }
-        free(ent);
-      }
+      // 2) re-sign ad-hoc at 4 KiB in-process (clears the platform-binary flag by definition of an ad-hoc
+      //    signature). Entitlements are NOT carried in this version: a third-party app runs as a plain
+      //    non-platform process under the guest kernel's arm64-nonplatform patch. The signing identifier is the
+      //    bundle id for the main executable, else the Mach-O's file name (trust is by CDHash, not identifier).
+      uint8_t cd[SIGN_CDHASH_LEN];
+      const char *ident = is_main ? bundle_id.UTF8String : m.lastPathComponent.UTF8String;
+      sign_err sr = macho_sign_adhoc(mc, ident, cd);
+      if (sr != SIGN_OK) { logln("sign %s: %s", m.lastPathComponent.UTF8String, sign_strerror(sr)); rm_rf(work_c); return 1; }
 
-      // 3) re-sign ad-hoc at 4 KiB (clears the platform-binary flag by definition of an ad-hoc signature).
-      int sr = ldid_sign(mc, is_main && ent_path[0] ? ent_path : NULL, is_main ? bundle_id.UTF8String : NULL);
-      if (sr != 0) { logln("ldid failed on %s (rc=%d). Is %s present?", m.lastPathComponent.UTF8String, sr, APPINST_LDID);
+      // 3) verify: read the CDHash back from the file we just wrote (catches a malformed signature) and
+      //    confirm it matches what the signer reported.
+      uint8_t cd2[MACHO_CDHASH_LEN];
+      macho_err ce = macho_cdhash(mc, cd2);
+      if (ce != MACHO_OK || memcmp(cd, cd2, SIGN_CDHASH_LEN) != 0) {
+        logln("cdhash readback %s: %s", m.lastPathComponent.UTF8String, ce == MACHO_OK ? "mismatch" : macho_strerror(ce));
         rm_rf(work_c); return 1; }
-
-      // 4) read back the CDHash the trust cache needs.
-      uint8_t cd[MACHO_CDHASH_LEN];
-      macho_err ce = macho_cdhash(mc, cd);
-      if (ce != MACHO_OK) { logln("cdhash %s: %s", m.lastPathComponent.UTF8String, macho_strerror(ce)); rm_rf(work_c); return 1; }
-      [cdhashes addObject:hex_of(cd, MACHO_CDHASH_LEN)];
+      [cdhashes addObject:hex_of(cd, SIGN_CDHASH_LEN)];
       logln("signed %-28s %s", m.lastPathComponent.UTF8String, arch);
     }
 
