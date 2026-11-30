@@ -12,7 +12,7 @@ name: metal plug-in and helpers (macOS)
 #   git push -f origin HEAD:ci/metal-plugin
 on:
   push:
-    branches: ['ci/metal-plugin']
+    branches: ['ci/metal-plugin', 'ci/appinst']
   workflow_dispatch:
     inputs:
       xcode:
@@ -57,6 +57,10 @@ jobs:
         run: |
           userland/helpers/build.sh
           cat out/userland/helpers/cdhashes.txt
+      - name: On-device .ipa installer (userland/appinst)
+        run: |
+          userland/appinst/build.sh
+          cat out/userland/appinst/cdhashes.txt
       - name: Metal plug-in
         # "[helpers-only]" in the pushed commit's message skips it (about 30 minutes)
         if: ${{ !contains(github.event.head_commit.message, '[helpers-only]') }}
@@ -77,6 +81,7 @@ jobs:
         run: |
           mkdir -p ship
           parts=(helpers)
+          [ -d out/userland/appinst ] && parts+=(appinst)
           [ -d out/userland/NativeAdrenoMetal.bundle ] && parts+=(NativeAdrenoMetal.bundle NativeAdrenoMetal.gpuaddon NativeAdrenoMetal.build.json)
           tar -C out/userland -cf - "${parts[@]}" \
             | zstd -19 -q \
