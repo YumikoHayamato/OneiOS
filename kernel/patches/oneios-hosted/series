@@ -302,3 +302,13 @@
 # core while typing, every key seconds late (take9). Before launchd the key is written as an empty dictionary when
 # missing. And com.apple.navd in 0044's default enabled jobs (the Maps widget's reconnect loop).
 0082-native-dictation-status.patch
+# arm64-nonplatform-thirdparty (2026-11-30): far girare un'app di terze parti arm64 (non-arm64e) firmata ad-hoc come
+# binario NON-platform. Le .ipa scaricabili reali sono arm64-only (verificato, 7/7); un arm64 *platform* viene ucciso
+# all'exec (ABI platform arm64 ritirata), un arm64 *non-platform* gira (grado 9, user-PAC off su questa board). AMFI
+# valida il blob contro la trust cache dell'owner (nessun rifiuto amfi-only-platform-code) e lo marca platform sul hit;
+# qui, subito dopo MACF in ubc_cs_blob_add, per un blob arm64 (non-arm64e) togliamo i bit platform: la firma resta
+# CS_VALID, il processo ha un sandbox normale di terze parti. Boot-arg oneios-arm64-nonplatform (default 1), con log.
+# Il sistema (tutto arm64e) non è mai toccato. VERIFICA on-device pendente: il kill generale arm64-platform su iOS sta
+# nel kext AMFI binario; si aggira togliendo platform (load_result.platform_binary deriva da csb_platform_binary), ma
+# va confermato sul telefono.
+0083-arm64-nonplatform-thirdparty.patch

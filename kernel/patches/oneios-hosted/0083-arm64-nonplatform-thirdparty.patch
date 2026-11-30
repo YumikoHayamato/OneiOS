@@ -1,0 +1,48 @@
+diff --git a/bsd/kern/ubc_subr.c b/bsd/kern/ubc_subr.c
+--- a/bsd/kern/ubc_subr.c
++++ b/bsd/kern/ubc_subr.c
+@@ -64,6 +64,7 @@
+ #include <mach/upl.h>
+ 
+ #include <kern/kern_types.h>
++#include <pexpert/pexpert.h>     /* OneiOS 0083: PE_parse_boot_argn (arm64 non-platform demotion) */
+ #include <kern/kalloc.h>
+ #include <kern/zalloc.h>
+ #include <kern/thread.h>
+@@ -4902,6 +4903,36 @@ ubc_cs_blob_add(
+ 		error = EPERM;
+ 		goto out;
+ 	}
++
++#if XNU_HOSTED || XNU_ONEIOS_NATIVE
++	/*
++	 * OneiOS (0083): let a trusted, ad-hoc-signed plain-arm64 third-party app run as a
++	 * NON-platform binary.  On this guest every OS binary is arm64e and platform, so the only
++	 * arm64 (non-arm64e) Mach-Os that ever reach a trust cache are third-party apps the owner
++	 * installed (appinst / install-ipa).  AMFI has just validated this blob against the owner
++	 * trust cache (so amfi-only-platform-code did not reject it) and, on the trust-cache hit,
++	 * marked it platform.  A plain-arm64 *platform* binary is rejected at exec (the arm64
++	 * platform ABI is retired on this OS); a plain-arm64 *non-platform* process runs normally
++	 * (grade 9 in ml_grade_binary, user-PAC off on this board).  So for a plain-arm64 blob we
++	 * clear the platform bits here, right after MACF: the signature stays CS_VALID and the
++	 * process gets a normal third-party sandbox with no platform entitlements.  System arm64e
++	 * binaries are never touched.  Controlled by a boot-arg (default on) and logged for audit.
++	 */
++	if ((tmp_blob.csb_flags & CS_PLATFORM_BINARY) &&
++	    tmp_blob.csb_cpu_type == CPU_TYPE_ARM64 &&
++	    tmp_blob.csb_cpu_subtype != CPU_SUBTYPE_ARM64E) {
++		int oneios_arm64_nonplatform = 1;
++		(void) PE_parse_boot_argn("oneios-arm64-nonplatform",
++		    &oneios_arm64_nonplatform, sizeof(oneios_arm64_nonplatform));
++		if (oneios_arm64_nonplatform) {
++			tmp_blob.csb_flags &= ~(CS_PLATFORM_BINARY | CS_PLATFORM_PATH);
++			tmp_blob.csb_platform_binary = 0;
++			tmp_blob.csb_platform_path = 0;
++			printf("OneiOS: arm64 (non-arm64e) trusted blob run as non-platform "
++			    "(proc: %d)\n", proc_getpid(current_proc()));
++		}
++	}
++#endif /* XNU_HOSTED || XNU_ONEIOS_NATIVE */
+ #endif /* CONFIG_MACF */
+ 
+ #if CODE_SIGNING_MONITOR
