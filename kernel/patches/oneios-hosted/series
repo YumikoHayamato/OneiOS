@@ -302,6 +302,12 @@
 # core while typing, every key seconds late (take9). Before launchd the key is written as an empty dictionary when
 # missing. And com.apple.navd in 0044's default enabled jobs (the Maps widget's reconnect loop).
 0082-native-dictation-status.patch
+# addon-oneios-services (0090, da take22/apps): instrada le voci dell'addon oneios/services.d/* e oneios/enabled/* in
+# /private/var/oneios (così oneios-init fa partire il registrar appreg); senza, finiscono in /private/var/ngpu/oneios/ e
+# le app vengono messe ma NON registrate. own-apps-view (0091, da take24): mostra /private/var/oneios/appsview su
+# /Applications. Servono per installare app di terze parti via addon (take25); HEAD pubblicato non le aveva.
+0090-addon-oneios-services.patch
+0091-own-apps-view.patch
 # arm64-nonplatform-thirdparty (2026-11-30): far girare un'app di terze parti arm64 (non-arm64e) firmata ad-hoc come
 # binario NON-platform. Le .ipa scaricabili reali sono arm64-only (verificato, 7/7); un arm64 *platform* viene ucciso
 # all'exec (ABI platform arm64 ritirata), un arm64 *non-platform* gira (grado 9, user-PAC off su questa board). AMFI

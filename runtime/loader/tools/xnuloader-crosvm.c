@@ -79,6 +79,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>    /* access: OneiOS GPU addon sidecar */
 #include "image_disks.h"
 #include "imageset.h"
 #include "xnuloader/adt.h"
@@ -240,6 +241,21 @@ int main(int argc, char **argv)
   static xl_kernel k;
   if (xl_macho_parse(image, size, &k, &err)) { fprintf(stderr, "%s: %s\n", kernel_path, err); return 1; }
 
+  // OneiOS: the GPU addon sidecar <kernel>.gpuaddon beside the kernel (apps + the Metal plug-in), the way xnuhost's
+  // image set carries it. Loaded when present; boot.c validates it (NGPUADD2) and rejects a malformed one.
+  xl_blob addon = { 0 };
+  {
+    char addon_path[4096];
+    if (snprintf(addon_path, sizeof addon_path, "%s.gpuaddon", kernel_path) < (int)sizeof addon_path
+        && access(addon_path, R_OK) == 0) {
+      size_t addon_size = 0;
+      const uint8_t *addon_data = slurp(addon_path, &addon_size);
+      addon.data = addon_data;
+      addon.size = addon_size;
+      fprintf(stderr, "xnuloader-crosvm: GPU addon sidecar %s (%zu bytes)\n", addon_path, addon_size);
+    }
+  }
+
   const uint64_t phys = RAM_BASE + KERNEL_ALIGN + (k.base & (KERNEL_ALIGN - 1));
   const uint64_t ram_end = RAM_BASE + ((uint64_t)ram_mib << 20);
   // --gpu: drm2kgsl's host arena at the RAM's top, where that crosvm puts its pools; everything else below it
@@ -355,6 +371,7 @@ int main(int argc, char **argv)
   const xh_imageset_file *os = image_dir ? xh_imageset_role(&set, "os") : NULL;
   if (os && *os->volume_uuid) m.root_volume_uuid = os->volume_uuid;
   m.trust_cache = trust.data != NULL;
+  m.gpu_addon = addon.data != NULL;   /* OneiOS: declare the GpuAddon memory-map sidecar in the device tree */
   xl_adt_node *tree = xl_machine_tree(&m, &err);
   if (!tree) { fprintf(stderr, "board: %s\n", err); return 1; }
   for (unsigned i = 0, blocks = 0; i < ndisk; i++) {
@@ -392,7 +409,7 @@ int main(int argc, char **argv)
   uint8_t *ram = calloc(1, window);
   if (!ram) { fprintf(stderr, "xnuloader-crosvm: out of memory\n"); return 1; }
   xl_boot_request req = { .image = { image, size }, .kernel = &k, .ram = ram, .window = window, .phys_base = phys,
-                          .virt_base = k.base, .tree = tree, .command_line = args, .trustcache = trust,
+                          .virt_base = k.base, .tree = tree, .command_line = args, .trustcache = trust, .gpu_addon = addon,
                           .video = { display_w ? fb_pa : 0, display_w ? 1 : 0, fb_stride, display_w, display_h, display_w ? 32 : 0 } };
   xl_boot_layout lay;
   if (xl_boot_place(&req, &lay, &err)) { fprintf(stderr, "place: %s\n", err); return 1; }
