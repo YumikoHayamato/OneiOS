@@ -162,6 +162,7 @@ int main(int argc, char **argv)
   uint32_t timebase = 19200000;         // the S25's (vm-probe: CNTFRQ_EL0 in the VM)
   bool shared_ram = false, gpu = false, gpu_scanout = false, audio = false, wifi = false;
   const char *prime_list_path = NULL;
+  const char *trust_inbox = NULL;   // OneiOS: a directory of appinst's per-app CDHash JSONs to trust (on-device install)
   for (int i = 3; i < argc; i++) {
     if (!strcmp(argv[i], "--shared-ram")) { shared_ram = true; continue; }
     if (!strcmp(argv[i], "--gpu")) { gpu = true; continue; }
@@ -182,6 +183,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[i], "--image")) image_dir = argv[++i];
     else if (!strcmp(argv[i], "--phone-image")) phone_image = argv[++i];
     else if (!strcmp(argv[i], "--phone-data")) phone_data = argv[++i];
+    else if (!strcmp(argv[i], "--trust-inbox")) trust_inbox = argv[++i];
     else if (!strcmp(argv[i], "--display")) { if (sscanf(argv[++i], "%ux%u", &display_w, &display_h) != 2) usage(); }
     else if (!strcmp(argv[i], "--scale")) display_scale = (unsigned)strtoul(argv[++i], NULL, 0);
     else if (!strcmp(argv[i], "--hz")) display_hz = (unsigned)strtoul(argv[++i], NULL, 0);
@@ -231,7 +233,7 @@ int main(int argc, char **argv)
   xl_blob trust = { 0 };
   if (image_dir) {
     const char *error = NULL;
-    trust = xh_imageset_trustcaches(&set, &error);
+    trust = xh_imageset_trustcaches_inbox(&set, trust_inbox, &error);
     if (!trust.data) { fprintf(stderr, "%s: trust caches: %s\n", image_dir, error); return 1; }
   }
 

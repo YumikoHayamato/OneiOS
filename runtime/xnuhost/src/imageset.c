@@ -2,6 +2,7 @@
 // The image set on xnuhost's side: see imageset.h. Portable C (the host tests build it).
 #define _GNU_SOURCE
 #include "imageset.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -596,9 +597,34 @@ bool xh_im4p_payload(const uint8_t *data, size_t size, const char type[4], const
 
 static int entry_order(const void *a, const void *b) { return memcmp(a, b, 20); }
 
+// Append the CDHashes of a JSON document's "cdhashes" array to the owner module being built (24-byte entries:
+// 20-byte hash, SHA-256 type 2, no flags). Grows *module. Returns 0, or -1 with *error set.
+static int add_cdhashes(const char *json, uint8_t **module, size_t *count, size_t *room, const char **error)
+{
+  for (const char *e = js_first(js_get(json, "cdhashes")); e; e = js_next(e)) {
+    char text[48];
+    if (*count == *room) {
+      size_t grow = *room ? *room * 2 : 64;
+      uint8_t *grown = realloc(*module, 24 + grow * 24);
+      if (!grown) { *error = "out of memory"; return -1; }
+      *module = grown;
+      *room = grow;
+    }
+    uint8_t *entry = *module + 24 + *count * 24;
+    memset(entry, 0, 24);
+    if (!js_str(e, text, sizeof text) || !hex_bytes(text, entry, 20)) { *error = "a CDHash is not 40 hex digits"; return -1; }
+    entry[20] = 2;
+    (*count)++;
+  }
+  return 0;
+}
+
 // The owner module: version 2, a UUID derived from its content, the CDHashes of
-// overlay/userland/owner-trust.json sorted, each as a SHA-256 hash (type 2) with no flags.
-static uint8_t *owner_module(const xh_imageset *set, size_t *length, const char **error)
+// overlay/userland/owner-trust.json plus, when trust_inbox is given, those of every *.json an on-device installer
+// (appinst) wrote there, sorted, each as a SHA-256 hash (type 2) with no flags. Folding the inbox here — at VM
+// launch, before the Image is built — is how an app installed on the phone without a PC becomes trusted at the
+// next restart.
+static uint8_t *owner_module(const xh_imageset *set, const char *trust_inbox, size_t *length, const char **error)
 {
   size_t size = 0, count = 0, room = 0;
   uint8_t *module = NULL;
@@ -606,22 +632,26 @@ static uint8_t *owner_module(const xh_imageset *set, size_t *length, const char 
   if (!xh_imageset_find(set, "overlay/userland/owner-trust.json")) return NULL;         // a set without the userland overlay
   char *json = (char *)listed(set, "overlay/userland/owner-trust.json", 4 << 20, &size, error);
   if (!json) return NULL;
-  for (const char *e = js_first(js_get(json, "cdhashes")); e; e = js_next(e)) {
-    char text[48];
-    if (count == room) {
-      room = room ? room * 2 : 64;
-      uint8_t *grown = realloc(module, 24 + room * 24);
-      if (!grown) FAIL("out of memory");
-      module = grown;
-    }
-    uint8_t *entry = module + 24 + count * 24;
-    memset(entry, 0, 24);
-    if (!js_str(e, text, sizeof text) || !hex_bytes(text, entry, 20)) FAIL("owner-trust.json: a CDHash is not 40 hex digits");
-    entry[20] = 2;
-    count++;
-  }
+  if (add_cdhashes(json, &module, &count, &room, error)) goto bad;
   free(json);
   json = NULL;
+  if (trust_inbox) {
+    DIR *dir = opendir(trust_inbox);
+    if (dir) {
+      struct dirent *de;
+      while ((de = readdir(dir))) {
+        size_t nl = strlen(de->d_name);
+        if (nl < 6 || strcmp(de->d_name + nl - 5, ".json")) continue;    // one JSON per app, others ignored
+        size_t isz = 0;
+        char *ij = (char *)slurp(trust_inbox, de->d_name, 4 << 20, &isz);
+        if (!ij) continue;                                               // unreadable entry: skip, do not fail the boot
+        int r = add_cdhashes(ij, &module, &count, &room, error);
+        free(ij);
+        if (r) { closedir(dir); goto bad; }
+      }
+      closedir(dir);
+    }
+  }
   if (!count) { free(module); return NULL; }
   qsort(module + 24, count, 24, entry_order);
   size_t kept = 1;
@@ -645,6 +675,13 @@ bad:
 
 xl_blob xh_imageset_trustcaches(const xh_imageset *set, const char **error)
 {
+  return xh_imageset_trustcaches_inbox(set, NULL, error);
+}
+
+// Like xh_imageset_trustcaches, but also folds the on-device trust inbox (a directory of appinst's per-app JSONs)
+// into the owner module, so apps installed on the phone are trusted at the next VM restart with no PC rebuild.
+xl_blob xh_imageset_trustcaches_inbox(const xh_imageset *set, const char *trust_inbox, const char **error)
+{
   static const char *const names[] = { "trust/static.trustcache", "trust/system.trustcache", "trust/app.trustcache" };
   xl_blob blob = { 0 };
   uint8_t *file[3] = { 0 }, *owner = NULL, *out = NULL;
@@ -663,7 +700,7 @@ xl_blob xh_imageset_trustcaches(const xh_imageset *set, const char **error)
       FAIL("a trust cache's payload is not a version 2 module (compressed or another version)");
     count++;
   }
-  owner = owner_module(set, &owner_length, error);
+  owner = owner_module(set, trust_inbox, &owner_length, error);
   if (!owner && *error) goto bad;
   if (owner) { module[count] = owner; length[count++] = owner_length; }
   total = 4 + count * 4;
