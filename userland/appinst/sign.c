@@ -105,7 +105,7 @@ sign_err macho_sign_adhoc(const char *path, const char *identifier, uint8_t out_
   // The code limit is where the old signature began: everything before it is hashed, the signature replaces it.
   uint64_t limit = sig_dataoff;
 
-  // ---- build the ad-hoc signature superblob ----
+  // ---- dimensions of the signature (depend only on the code limit and identifier, not on the hash values) ----
   const uint8_t *ident = (const uint8_t *)identifier;
   size_t ident_len = strlen(identifier) + 1;                    // NUL-terminated
   uint32_t n_special = 2;                                       // slot 2 (requirements) is the highest we set
@@ -114,10 +114,25 @@ sign_err macho_sign_adhoc(const char *path, const char *identifier, uint8_t out_
   uint32_t hash_offset = (uint32_t)(header + ident_len + 32 * n_special);
   uint32_t cd_length = hash_offset + 32 * n_code;
 
-  // the requirements blob (an empty requirement set: count 0)
+  // the requirements blob (an empty requirement set: count 0) and the empty CMS, and the superblob size
   uint8_t req[12];
   { uint8_t zero4[4] = {0}; cs_blob(req, 0xFADE0C01u, zero4, 4); }
+  uint8_t empty_cms[8]; cs_blob(empty_cms, 0xFADE0B01u, NULL, 0);
+  uint32_t count = 3;                                           // CodeDirectory, requirements, empty CMS
+  uint32_t idx = 12 + 8 * count;
+  uint32_t sb_len = idx + cd_length + 12 /*req*/ + 8 /*cms*/;
 
+  // ---- patch the load commands BEFORE hashing, so the page hashes cover the bytes we actually write ----
+  // LC_CODE_SIGNATURE: dataoff stays `limit`, datasize becomes sb_len.
+  wr_le32(data + cs_cmd_off + 8, (uint32_t)limit);
+  wr_le32(data + cs_cmd_off + 12, sb_len);
+  // __LINKEDIT: in segment_command_64, vmaddr(+24) vmsize(+32) fileoff(+40) filesize(+48) — vmsize +32, filesize +48.
+  uint64_t le_filesize = (limit + sb_len) - le_fileoff;
+  uint64_t le_vmsize = (le_filesize + SEG_VMSIZE_ALIGN - 1) & ~(uint64_t)(SEG_VMSIZE_ALIGN - 1);
+  wr_le64(data + le_cmd_off + 32, le_vmsize);
+  wr_le64(data + le_cmd_off + 48, le_filesize);
+
+  // ---- build the CodeDirectory (its page hashes now cover the patched load commands) ----
   uint8_t *cd = calloc(1, cd_length);
   if (!cd) { rc = SIGN_IO; goto done; }
   wr_be32(cd + 0, 0xFADE0C02u);           // magic CSMAGIC_CODEDIRECTORY
@@ -160,10 +175,6 @@ sign_err macho_sign_adhoc(const char *path, const char *identifier, uint8_t out_
 
   // superblob: CSMAGIC_EMBEDDED_SIGNATURE, length, count; index of (type, offset); then the blobs
   //   CodeDirectory (type 0), requirements (type 2), empty CMS (type 0x10000)
-  uint32_t count = 3;
-  uint8_t empty_cms[8]; cs_blob(empty_cms, 0xFADE0B01u, NULL, 0);
-  uint32_t idx = 12 + 8 * count;
-  uint32_t sb_len = idx + cd_length + 12 /*req*/ + 8 /*cms*/;
   uint8_t *sb = calloc(1, sb_len);
   if (!sb) { free(cd); rc = SIGN_IO; goto done; }
   wr_be32(sb + 0, 0xFADE0CC0u);
@@ -175,16 +186,7 @@ sign_err macho_sign_adhoc(const char *path, const char *identifier, uint8_t out_
   wr_be32(sb + 12 + 2 * 8, 0x10000);  wr_be32(sb + 12 + 2 * 8 + 4, o); memcpy(sb + o, empty_cms, 8);   o += 8;
   free(cd);
 
-  // ---- rewrite the file: content up to the code limit, then the new signature at the same offset ----
-  // Patch LC_CODE_SIGNATURE: dataoff stays `limit`, datasize becomes sb_len.
-  wr_le32(data + cs_cmd_off + 8, (uint32_t)limit);
-  wr_le32(data + cs_cmd_off + 12, sb_len);
-  // Patch __LINKEDIT: filesize and vmsize cover up to the end of the new signature.
-  uint64_t le_filesize = (limit + sb_len) - le_fileoff;
-  uint64_t le_vmsize = (le_filesize + SEG_VMSIZE_ALIGN - 1) & ~(uint64_t)(SEG_VMSIZE_ALIGN - 1);
-  wr_le64(data + le_cmd_off + 48, le_vmsize);     // vmsize
-  wr_le64(data + le_cmd_off + 56, le_filesize);   // filesize
-
+  // ---- rewrite the file: content up to the code limit (load commands already patched), then the signature ----
   // Write content[0..limit] + superblob to a temp file, then rename.
   char tmp[4096];
   snprintf(tmp, sizeof tmp, "%s.sign.tmp", path);
