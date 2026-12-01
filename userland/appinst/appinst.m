@@ -22,12 +22,12 @@
 #include "unzip.h"
 
 
+// NSString formatting, so %@ works beside the C conversions (vfprintf printed "@" for an object).
 static void logln(const char *fmt, ...) {
   va_list ap; va_start(ap, fmt);
-  fprintf(stderr, "appinst: ");
-  vfprintf(stderr, fmt, ap);
-  fputc('\n', stderr);
+  NSString *s = [[NSString alloc] initWithFormat:@(fmt) arguments:ap];
   va_end(ap);
+  fprintf(stderr, "appinst: %s\n", s.UTF8String);
 }
 
 // mkdir -p. A component that exists answers EROFS/EPERM instead of EEXIST on the sealed system volume (/private),
@@ -53,23 +53,6 @@ static int mkdirs(const char *path, mode_t mode) {
 static void rm_rf(const char *path) {
   // the guest has no /bin/rm: remove in-process
   [NSFileManager.defaultManager removeItemAtPath:@(path) error:nil];
-}
-
-// Recursively chown a tree. The data container must belong to mobile (uid/gid 501) or the app cannot write it.
-static void chown_r(const char *path, uid_t uid, gid_t gid) {
-  lchown(path, uid, gid);
-  DIR *d = opendir(path);
-  if (!d) return;
-  struct dirent *e;
-  while ((e = readdir(d))) {
-    if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-    char child[PATH_MAX];
-    snprintf(child, sizeof child, "%s/%s", path, e->d_name);
-    struct stat st;
-    if (lstat(child, &st) == 0 && S_ISDIR(st.st_mode)) chown_r(child, uid, gid);
-    else lchown(child, uid, gid);
-  }
-  closedir(d);
 }
 
 // ---- find Payload/<X>.app under a directory ----
@@ -184,25 +167,18 @@ int appinst_install(const char *ipa_path) {
     // 5) trust inbox (xnuhost folds these into the owner trust module at the next boot).
     if (write_trust_inbox(bundle_id, cdhashes) != 0) { rm_rf(work_c); return 1; }
 
-    // 6) place the bundle under a fresh container UUID and pre-create the data container.
-    NSString *bundle_uuid = NSUUID.UUID.UUIDString;
-    NSString *data_uuid = NSUUID.UUID.UUIDString;
-    NSString *dest_dir = [@(APPINST_BUNDLE_ROOT) stringByAppendingPathComponent:bundle_uuid];
-    mkdirs(dest_dir.fileSystemRepresentation, 0755);
-    NSString *dest_app = [dest_dir stringByAppendingPathComponent:app.lastPathComponent];
+    // 6) place the bundle where oneios-appreg finds it at the next boot (APPINST_APPS_ROOT), replacing an older copy.
+    mkdirs(APPINST_APPS_ROOT, 0755);
+    NSString *dest_app = [@(APPINST_APPS_ROOT) stringByAppendingPathComponent:app.lastPathComponent];
+    if ([fm fileExistsAtPath:dest_app]) rm_rf(dest_app.fileSystemRepresentation);
     NSError *mv = nil;
     if (![fm moveItemAtPath:app toPath:dest_app error:&mv]) { logln("place bundle: %s", mv.localizedDescription.UTF8String);
       rm_rf(work_c); return 1; }
-
-    NSString *data_dir = [@(APPINST_DATA_ROOT) stringByAppendingPathComponent:data_uuid];
-    for (NSString *sub in @[@"Documents", @"Library", @"Library/Caches", @"Library/Preferences", @"tmp", @"SystemData"])
-      mkdirs([data_dir stringByAppendingPathComponent:sub].fileSystemRepresentation, 0755);
-    chown_r(data_dir.fileSystemRepresentation, 501, 501);   // mobile owns its data container
+    logln("placed %@", dest_app);
 
     // 7) pending marker for phase 2 (registration after the restart makes the CDHashes valid).
     mkdirs(APPINST_PENDING, 0755);
-    NSDictionary *marker = @{ @"bundle_id": bundle_id, @"app_path": dest_app, @"data_path": data_dir,
-                              @"bundle_uuid": bundle_uuid, @"data_uuid": data_uuid };
+    NSDictionary *marker = @{ @"bundle_id": bundle_id, @"app_path": dest_app };
     NSString *marker_path = [NSString stringWithFormat:@"%s/%@.plist", APPINST_PENDING, bundle_id];
     [marker writeToFile:marker_path atomically:YES];
 
@@ -230,15 +206,20 @@ int appinst_finalize(void) {
       NSString *mp = [@(APPINST_PENDING) stringByAppendingPathComponent:name];
       NSDictionary *m = [NSDictionary dictionaryWithContentsOfFile:mp];
       NSString *app_path = m[@"app_path"], *bundle_id = m[@"bundle_id"];
-      if (!app_path || !bundle_id || ![fm fileExistsAtPath:app_path]) { [fm removeItemAtPath:mp error:nil]; continue; }
-      char err[256] = {0};
-      logln("registering %@", bundle_id);
-      if (appinst_register_bundle(app_path.fileSystemRepresentation, bundle_id.fileSystemRepresentation, err, sizeof err) == 0) {
+      if (!app_path || !bundle_id) { logln("%@: no app_path/bundle_id: marker dropped", name); [fm removeItemAtPath:mp error:nil]; continue; }
+      if (![fm fileExistsAtPath:app_path]) {
+        logln("%@: %@ is gone: marker dropped (install it again)", bundle_id, app_path);
+        [fm removeItemAtPath:mp error:nil]; continue;
+      }
+      // oneios-appreg registers the bundles of APPINST_APPS_ROOT at every boot, through the kernel's view over
+      // /Applications; this only reports whether the app is there yet and keeps the marker until it is.
+      NSString *view = [@"/Applications" stringByAppendingPathComponent:app_path.lastPathComponent];
+      if ([fm fileExistsAtPath:view]) {
+        logln("%@: visible at %@ (oneios-appreg registers it): installed", bundle_id, view);
         [fm removeItemAtPath:mp error:nil];
-        logln("installed %@", bundle_id);
       } else {
         failures++;
-        logln("register %@ failed: %s (left pending; will retry next boot)", bundle_id, err);
+        logln("%@: %@ placed, not yet visible at %@ (oneios-appreg copies it at boot): kept pending", bundle_id, app_path, view);
       }
     }
     return failures ? 1 : 0;

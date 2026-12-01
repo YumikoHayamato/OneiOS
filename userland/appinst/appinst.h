@@ -26,9 +26,11 @@
 // at the next guest boot. This directory must live where xnuhost can read it across a restart (README "host wiring").
 #define APPINST_TRUST_INBOX "/private/var/oneios/trust-inbox"
 
-// Where third-party apps and their data live, as on stock iOS.
-#define APPINST_BUNDLE_ROOT "/private/var/containers/Bundle/Application"
-#define APPINST_DATA_ROOT   "/private/var/mobile/Containers/Data/Application"
+// Where the signed bundle goes: the folder oneios-appreg reads at every boot (userland/apps). It copies each bundle
+// there into the view the kernel mounts over /Applications (hosted 0091) and registers it with LaunchServices, the
+// path OneiOS's own apps take. Not /var/containers/Bundle/Application: on the first on-device run (2026-12-01) a
+// bundle placed there by hand, unknown to containermanagerd, was gone at the next boot.
+#define APPINST_APPS_ROOT   "/private/var/ngpu/apps"
 
 #define APPINST_HTTP_PORT   8088   // localhost only
 
