@@ -8,6 +8,7 @@
 // which is removed when the install ends.
 //
 // Look: Liquid Glass (UIGlassEffect, iOS 26+) over a pink-violet gradient; a blur on an older system.
+#import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <errno.h>
@@ -109,7 +110,8 @@ static UIImage *AppIcon(NSString *bundleID) {
   SEL sel = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
   if ([UIImage respondsToSelector:sel]) {
     UIImage *(*fn)(id, SEL, NSString *, int, CGFloat) = (void *)[UIImage methodForSelector:sel];
-    UIImage *img = fn([UIImage class], sel, bundleID, 2, UIScreen.mainScreen.scale);
+    CGFloat scale = UITraitCollection.currentTraitCollection.displayScale;  // UIScreen.mainScreen: deprecated in iOS 26
+    UIImage *img = fn([UIImage class], sel, bundleID, 2, scale > 0 ? scale : 3.0);
     if (img) return img;
   }
   return [UIImage systemImageNamed:@"app.dashed"];

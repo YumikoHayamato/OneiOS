@@ -59,7 +59,7 @@ APP=$OUT/YumiInstaller.app
 APP_ID=com.oneios.yumi-installer
 rm -rf "$APP"
 mkdir -p "$APP"
-cc_m "$HERE/app/main.m" -framework Foundation -framework UIKit -framework UniformTypeIdentifiers -o "$APP/YumiInstaller"
+cc_m "$HERE/app/main.m" -framework Foundation -framework UIKit -framework QuartzCore -framework UniformTypeIdentifiers -o "$APP/YumiInstaller"
 sed "s/@SDK_VERSION@/$IOS_SDK_VERSION/g" "$HERE/app/Info.plist" > "$APP/Info.plist"
 printf 'APPL????' > "$APP/PkgInfo"
 icon "$APP/AppIcon60x60@2x.png" 120
