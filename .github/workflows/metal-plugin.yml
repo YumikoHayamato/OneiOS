@@ -13,8 +13,9 @@ name: metal plug-in and helpers (macOS)
 on:
   push:
     # ci/appinst-std: the same build on a standard GitHub macOS runner (free minutes) instead of the xcode-27 larger
-    # runner, which stopped being assigned on 2026-12-01 (budget, most likely)
-    branches: ['ci/metal-plugin', 'ci/appinst', 'ci/appinst-std']
+    # runner; ci/appinst-intel: an Intel one (macos-15-intel), when GitHub is short of macOS arm64 runners (2026-12-01:
+    # "capacity constraints", every standard arm64 job cancelled in the queue)
+    branches: ['ci/metal-plugin', 'ci/appinst', 'ci/appinst-std', 'ci/appinst-intel']
   workflow_dispatch:
     inputs:
       xcode:
@@ -30,7 +31,7 @@ defaults:
     shell: bash  # -eo pipefail: a failure inside a pipe stops the step
 jobs:
   metal:
-    runs-on: ${{ (github.ref_name == 'ci/appinst-std' && 'macos-26') || inputs.runner || 'xcode-27' }}
+    runs-on: ${{ (github.ref_name == 'ci/appinst-std' && 'macos-26') || (github.ref_name == 'ci/appinst-intel' && 'macos-15-intel') || inputs.runner || 'xcode-27' }}
     timeout-minutes: 120
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ inputs.xcode || '27.2' }}.app/Contents/Developer
