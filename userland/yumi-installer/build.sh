@@ -81,11 +81,12 @@ cc_c -c "$HERE/unzip.c"  -o "$OBJ/unzip.o"
 cc_c -c "$HERE/vm.c"     -o "$OBJ/vm.o"
 cc_m -c "$HERE/engine.m"   -o "$OBJ/engine.o"
 cc_m -c "$HERE/register.m" -o "$OBJ/register.o"
+cc_m -c "$HERE/manage.m"   -o "$OBJ/manage.o"
 cc_m -DYI_CLIENT_CDHASH="\"$CLIENT\"" -c "$HERE/daemon.m" -o "$OBJ/daemon.o"
 # CommonCrypto (CC_SHA256) and LaunchServices (via the ObjC runtime) are in libSystem / resolved at runtime;
 # only Foundation and zlib need naming.
 "$IOS_DIR/ios-clang" -target "$TARGET" -fobjc-arc \
-  "$OBJ"/macho.o "$OBJ"/sign.o "$OBJ"/unzip.o "$OBJ"/vm.o "$OBJ"/engine.o "$OBJ"/register.o "$OBJ"/daemon.o \
+  "$OBJ"/macho.o "$OBJ"/sign.o "$OBJ"/unzip.o "$OBJ"/vm.o "$OBJ"/engine.o "$OBJ"/register.o "$OBJ"/manage.o "$OBJ"/daemon.o \
   -framework Foundation -lz -o "$OUT/yumi-installerd"
 "$IOS_DIR/ios-sign.py" --identifier com.oneios.yumi-installerd --entitlements "$HERE/entitlements.plist" "$OUT/yumi-installerd" >/dev/null
 

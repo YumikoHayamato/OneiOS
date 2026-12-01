@@ -1,0 +1,197 @@
+diff --git a/bsd/kern/kern_trustcache.c b/bsd/kern/kern_trustcache.c
+index a411af4..c0b7ace 100644
+--- a/bsd/kern/kern_trustcache.c
++++ b/bsd/kern/kern_trustcache.c
+@@ -53,6 +53,8 @@ static bool boot_app_tc_loaded = false;
+ 
+ #if XNU_HOSTED || XNU_ONEIOS_NATIVE
+ #include <libkern/crypto/sha2.h>
++#include <sys/kauth.h>
++#include <pexpert/pexpert.h>
+ /*
+  * OneiOS (0083): which boot trust cache module is the owner's.  The loader (runtime/xnuhost imageset.c owner_module)
+  * builds it last, as a version 2 module whose UUID is the first 16 bytes of the SHA-256 of its entries; Apple's modules
+@@ -83,24 +85,6 @@ oneios_is_owner_module(uintptr_t module, size_t available)
+ 	return memcmp(digest, m + 4, kUUIDSize) == 0;
+ }
+ 
+-bool oneios_cdhash_in_owner_trust_cache(const uint8_t *cdhash);
+-bool
+-oneios_cdhash_in_owner_trust_cache(const uint8_t *cdhash)
+-{
+-	if (!oneios_owner_tc_loaded || cdhash == NULL) {
+-		return false;
+-	}
+-	TrustCacheQueryToken_t token = {0};
+-	if (query_trust_cache(kTCQueryTypeAll, cdhash, &token) != KERN_SUCCESS) {
+-		return false;
+-	}
+-	uint8_t uuid[kUUIDSize] = {0};
+-	TCReturn_t ret = amfi->TrustCache.queryGetUUID(&token, uuid);
+-	if (ret.error != kTCReturnSuccess) {
+-		return false;
+-	}
+-	return memcmp(uuid, oneios_owner_tc_uuid, kUUIDSize) == 0;
+-}
+ #endif /* XNU_HOSTED || XNU_ONEIOS_NATIVE */
+ 
+ SECURITY_READ_ONLY_LATE(uint32_t) num_static_trust_caches = 0;
+@@ -1409,3 +1393,158 @@ static_trust_cache_capabilities(
+ 
+ 	return KERN_SUCCESS;
+ }
++
++#if XNU_HOSTED || XNU_ONEIOS_NATIVE
++/* OneiOS 0083/0084: down here, after the runtime and its lock (trust_cache_rt_lock) are declared. */
++#if !CONFIG_SPTM && !PMAP_CS_PPL_MONITOR
++#define ONEIOS_OWNER_RUNTIME_ADD 1   /* the XNU-managed runtime (the phone's native kernel): 0084 can add modules */
++#else
++#define ONEIOS_OWNER_RUNTIME_ADD 0
++#endif
++
++#if ONEIOS_OWNER_RUNTIME_ADD
++/* 0084: owner modules loaded at runtime (sysctl below); read and written under trust_cache_rt_lock */
++#define ONEIOS_RUNTIME_OWNER_MAX 64
++#define ONEIOS_OWNER_ADD_MAX 4096
++static uint8_t oneios_runtime_owner_uuids[ONEIOS_RUNTIME_OWNER_MAX][kUUIDSize];
++static uint32_t oneios_runtime_owner_count = 0;
++
++static bool
++oneios_runtime_owner_uuid(const uint8_t uuid[kUUIDSize])
++{
++	bool found = false;
++	lck_rw_lock_shared(&trust_cache_rt_lock);
++	for (uint32_t i = 0; i < oneios_runtime_owner_count && !found; i++) {
++		found = memcmp(oneios_runtime_owner_uuids[i], uuid, kUUIDSize) == 0;
++	}
++	lck_rw_unlock_shared(&trust_cache_rt_lock);
++	return found;
++}
++
++#endif /* ONEIOS_OWNER_RUNTIME_ADD */
++
++bool oneios_cdhash_in_owner_trust_cache(const uint8_t *cdhash);
++bool
++oneios_cdhash_in_owner_trust_cache(const uint8_t *cdhash)
++{
++	if (!oneios_owner_tc_loaded || cdhash == NULL) {
++		return false;
++	}
++	TrustCacheQueryToken_t token = {0};
++	if (query_trust_cache(kTCQueryTypeAll, cdhash, &token) != KERN_SUCCESS) {
++		return false;
++	}
++	uint8_t uuid[kUUIDSize] = {0};
++	TCReturn_t ret = amfi->TrustCache.queryGetUUID(&token, uuid);
++	if (ret.error != kTCReturnSuccess) {
++		return false;
++	}
++	if (memcmp(uuid, oneios_owner_tc_uuid, kUUIDSize) == 0) {
++		return true;
++	}
++#if ONEIOS_OWNER_RUNTIME_ADD
++	return oneios_runtime_owner_uuid(uuid);
++#else
++	return false;
++#endif
++}
++
++
++#if ONEIOS_OWNER_RUNTIME_ADD
++/*
++ * OneiOS (0084): owner trust modules loaded while the guest runs, so Yumi Installer's engine makes a freshly signed
++ * app trusted at once, with no restart.  sysctl security.codesigning.trustcaches.oneios_owner_add takes one module
++ * (version 2, entries sorted, UUID = the first 16 bytes of the SHA-256 of its entries: the boot owner module's own
++ * shape) and loads it into the runtime as an engineering trust cache, the way load_static_trust_cache loads the boot
++ * modules.  Its UUID joins the owner set, so 0083's arm64 rule applies to it too.
++ *
++ * Who may call: a root process whose code is valid and a platform binary, whose signing identifier is
++ * "com.oneios.yumi-installerd" and whose CDHash is in an owner module (the engine of userland/yumi-installer, trusted
++ * by the owner's boot list).  Apps run as mobile, so none of them passes even when its CDHash is the owner's.
++ * The boot Image keeps the same CDHashes from the next boot on (the trust inbox), so nothing here persists.
++ * Boot-arg oneios-owner-trust-add=0 turns the sysctl off.
++ */
++static bool
++oneios_module_sorted(const uint8_t *m, uint32_t entries)
++{
++	for (uint32_t i = 1; i < entries; i++) {
++		if (memcmp(m + 24 + (size_t)(i - 1) * 24, m + 24 + (size_t)i * 24, kTCEntryHashSize) >= 0) {
++			return false;
++		}
++	}
++	return true;
++}
++
++static int
++sysctl_oneios_owner_add SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	int enabled = 1;
++	(void) PE_parse_boot_argn("oneios-owner-trust-add", &enabled, sizeof(enabled));
++	if (!enabled) {
++		return ENOTSUP;
++	}
++	if (req->newptr == USER_ADDR_NULL) {
++		return EINVAL;
++	}
++	proc_t p = current_proc();
++	const char *ident = csproc_get_identity(p);
++	const uint8_t *caller = cs_get_cdhash(p);
++	if (!kauth_cred_issuser(kauth_cred_get()) || !cs_valid(p) || !csproc_get_platform_binary(p) ||
++	    ident == NULL || strcmp(ident, "com.oneios.yumi-installerd") != 0 ||
++	    caller == NULL || !oneios_cdhash_in_owner_trust_cache(caller)) {
++		printf("OneiOS: owner trust add refused for pid %d (%s)\n", proc_getpid(p), ident ? ident : "no identity");
++		return EPERM;
++	}
++	size_t len = req->newlen;
++	if (len < 48 || len > 24 + (size_t)ONEIOS_OWNER_ADD_MAX * 24 || (len - 24) % 24 != 0) {
++		return EINVAL;
++	}
++	uint8_t *module = (uint8_t *)kalloc_data(len, Z_WAITOK | Z_ZERO);
++	if (module == NULL) {
++		return ENOMEM;
++	}
++	int error = SYSCTL_IN(req, module, len);
++	if (error) {
++		kfree_data(module, len);
++		return error;
++	}
++	uint32_t entries = (uint32_t)module[20] | ((uint32_t)module[21] << 8) | ((uint32_t)module[22] << 16) | ((uint32_t)module[23] << 24);
++	if ((size_t)entries * 24 + 24 != len || !oneios_is_owner_module((uintptr_t)module, len) || !oneios_module_sorted(module, entries)) {
++		kfree_data(module, len);
++		return EINVAL;
++	}
++
++	TrustCache_t *trust_cache = kalloc_type(TrustCache_t, Z_WAITOK_ZERO_NOFAIL);
++	lck_rw_lock_exclusive(&trust_cache_rt_lock);
++	if (oneios_runtime_owner_count >= ONEIOS_RUNTIME_OWNER_MAX) {
++		lck_rw_unlock_exclusive(&trust_cache_rt_lock);
++		kfree_type(TrustCache_t, trust_cache);
++		kfree_data(module, len);
++		return ENOSPC;
++	}
++	TCReturn_t tc_ret = amfi->TrustCache.loadModule(trust_cache_rt, kTCTypeEngineering, trust_cache, (uintptr_t)module, len);
++	if (tc_ret.error == kTCReturnSuccess) {
++		memcpy(oneios_runtime_owner_uuids[oneios_runtime_owner_count], module + 4, kUUIDSize);
++		oneios_runtime_owner_count++;
++	}
++	lck_rw_unlock_exclusive(&trust_cache_rt_lock);
++
++	if (tc_ret.error == kTCReturnSuccess) {
++		printf("OneiOS: owner trust module of %u CDHashes loaded at runtime by pid %d\n", entries, proc_getpid(p));
++		return 0;   /* the module and its TrustCache_t now belong to the runtime */
++	}
++	kfree_type(TrustCache_t, trust_cache);
++	kfree_data(module, len);
++	if (tc_ret.error == kTCReturnDuplicate) {
++		return EEXIST;
++	}
++	printf("OneiOS: owner trust module refused by the runtime (TCReturn: 0x%02X | 0x%02X | %u)\n",
++	    tc_ret.component, tc_ret.error, tc_ret.uniqueError);
++	return EIO;
++}
++SYSCTL_PROC(_security_codesigning_trustcaches, OID_AUTO, oneios_owner_add,
++    CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_LOCKED, 0, 0, sysctl_oneios_owner_add, "-",
++    "OneiOS: load an owner trust module at runtime (Yumi Installer's engine only)");
++#endif /* ONEIOS_OWNER_RUNTIME_ADD */
++#endif /* XNU_HOSTED || XNU_ONEIOS_NATIVE */

@@ -318,3 +318,6 @@
 # nel kext AMFI binario; si aggira togliendo platform (load_result.platform_binary deriva da csb_platform_binary), ma
 # va confermato sul telefono.
 0083-arm64-nonplatform-thirdparty.patch
+# owner-trust-runtime-add (0084, 2026-12-01): Yumi Installer's engine loads an owner trust module while the guest
+# runs (sysctl security.codesigning.trustcaches.oneios_owner_add), so an installed app is trusted with no restart.
+0084-owner-trust-runtime-add.patch

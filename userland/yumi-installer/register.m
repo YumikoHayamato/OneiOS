@@ -80,3 +80,18 @@ int yi_register_bundle(const char *app_path_c, const char *bundle_id_c, char *er
     return -1;
   }
 }
+
+// Forget an app LaunchServices knows at app_path (the /Applications view path). 0 on success.
+int yi_unregister_bundle(const char *app_path_c, char *err, int errsz) {
+  @autoreleasepool {
+    LSApplicationWorkspace *ws = workspace();
+    if (!ws) { snprintf(err, errsz, "LSApplicationWorkspace unavailable"); return -1; }
+    @try {
+      if ([ws unregisterApplication:[NSURL fileURLWithPath:@(app_path_c) isDirectory:YES]]) return 0;
+      snprintf(err, errsz, "unregisterApplication refused");
+    } @catch (NSException *e) {
+      snprintf(err, errsz, "unregisterApplication threw: %s", e.reason.UTF8String);
+    }
+    return -1;
+  }
+}

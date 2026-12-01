@@ -23,6 +23,7 @@
 #define YI_ROOT        "/private/var/oneios/yumi-installer"
 #define YI_WORK        YI_ROOT "/work"          // temp unzip/sign scratch
 #define YI_PENDING     YI_ROOT "/pending"       // <bundleid>.plist markers until the app is visible
+#define YI_INSTALLED   YI_ROOT "/installed"     // <bundleid>.plist: what Yumi Installer installed (the app's list)
 
 // The trust inbox: one JSON per app, {"bundle_id":..., "cdhashes":[...hex...], "category":0}. The loader folds every
 // file here into the owner trust module of the next boot Image (xnuloader-crosvm --trust-inbox).
@@ -54,6 +55,17 @@ void yi_log(const char *fmt, ...);            // NSString format (%@ works); eng
 
 // Register an already-placed, now-trusted bundle with installd/LaunchServices. register.m. 0 on success.
 int yi_register_bundle(const char *app_path, const char *bundle_id, char *err, int errsz);
+
+int yi_unregister_bundle(const char *app_path, char *err, int errsz);   // register.m
+
+// manage.m
+#ifdef __OBJC__
+int yi_trust_now(NSArray<NSString *> *cdhashes);    // 0: trusted in the running kernel (patch 0084)
+void yi_record_install(NSString *bundle_id, NSDictionary *info, NSString *app_path, NSArray<NSString *> *cdhashes);
+#endif
+int yi_run_appreg(void);                       // 0: oneios-appreg ran and ended well
+int yi_list(int fd);                           // "app\tID\tNAME\tVERSION\tBYTES\tPATH" lines
+int yi_uninstall(const char *bundle_id);
 
 // Leave a note that a guest restart finishes the install (vm.c). 0 when written.
 int yi_request_restart(void);

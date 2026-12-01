@@ -8,10 +8,14 @@
 //
 // Protocol, one request a connection:
 //   app -> "ping\n"               engine -> "ok yumi-installerd\n"
-//   app -> "install PATH\n"       engine -> the install's log lines, then "done RC\n" (0: installed, from the next boot)
+//   app -> "install PATH\n"       engine -> the install's log lines ("status: ready" = on the Home Screen now,
+//                                 "status: restart" = from the next boot), then "done RC\n"
+//   app -> "list\n"               engine -> "app\tID\tNAME\tVERSION\tBYTES\tPATH" lines, then "done 0\n"
+//   app -> "uninstall ID\n"       engine -> log lines, then "done RC\n"
 // PATH must be an absolute path to a regular *.ipa file; the engine reads it as root.
 #import <Foundation/Foundation.h>
 
+#include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 #include <mach/message.h>
@@ -95,6 +99,18 @@ static void serve(int fd) {
   char line[PATH_MAX + 16];
   if (read_line(fd, line, sizeof line) != 0) { dprintf(fd, "refused: no request\n"); return; }
   if (!strcmp(line, "ping")) { dprintf(fd, "ok yumi-installerd\n"); return; }
+  if (!strcmp(line, "list")) { int rc = yi_list(fd); dprintf(fd, "done %d\n", rc); return; }
+  if (!strncmp(line, "uninstall ", 10)) {
+    const char *bid = line + 10;
+    for (const char *c = bid; *c; c++)
+      if (!(isalnum((unsigned char)*c) || *c == '.' || *c == '-' || *c == '_')) { dprintf(fd, "refused: bad bundle id\n"); return; }
+    yi_log("daemon: pid %d asks to uninstall %s", (int)pid, bid);
+    yi_log_fd = fd;
+    int rc = yi_uninstall(bid);
+    yi_log_fd = -1;
+    dprintf(fd, "done %d\n", rc);
+    return;
+  }
   if (strncmp(line, "install ", 8) != 0) { dprintf(fd, "refused: unknown request\n"); return; }
   const char *path = line + 8;
   if (!path_ok(path, &why)) { dprintf(fd, "refused: %s\n", why); return; }

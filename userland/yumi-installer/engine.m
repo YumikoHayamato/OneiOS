@@ -125,6 +125,10 @@ int yi_install(const char *ipa_path) {
     NSString *bundle_id = info[@"CFBundleIdentifier"];
     NSString *exe = info[@"CFBundleExecutable"];
     if (!bundle_id || !exe) { yi_log("Info.plist has no CFBundleIdentifier/CFBundleExecutable"); rm_rf(work_c); return 1; }
+    // com.oneios.* are OneiOS's own (the engine's identity among them): an .ipa may not take one.
+    if ([bundle_id.lowercaseString hasPrefix:@"com.oneios."]) {
+      yi_log("REFUSED: %@ is a OneiOS bundle id; an .ipa may not use com.oneios.*", bundle_id); rm_rf(work_c); return 3;
+    }
     yi_log("app %@ (%@)", bundle_id, info[@"CFBundleName"] ?: exe);
 
     NSMutableArray<NSString *> *machos = [NSMutableArray array];
@@ -189,11 +193,25 @@ int yi_install(const char *ipa_path) {
     [marker writeToFile:marker_path atomically:YES];
 
     rm_rf(work_c);
-    yi_log("staged %@ — %lu Mach-O(s) trusted. It runs from the next guest boot.", bundle_id, (unsigned long)cdhashes.count);
+    yi_record_install(bundle_id, info, dest_app, cdhashes);
 
-    // 8) ask for the guest-VM restart that commits the trust cache.
+    // 8) trust it in the running kernel (patch 0084) and register it now; else it runs from the next boot.
+    if (yi_trust_now(cdhashes) == 0) {
+      yi_log("registering %@ now (oneios-appreg)", bundle_id);
+      yi_run_appreg();
+      NSString *view = [@"/Applications" stringByAppendingPathComponent:dest_app.lastPathComponent];
+      if ([fm fileExistsAtPath:view]) {
+        [fm removeItemAtPath:marker_path error:nil];
+        yi_log("installed %@ — %lu Mach-O(s); it is on the Home Screen now", bundle_id, (unsigned long)cdhashes.count);
+        yi_log("status: ready");
+        return 0;
+      }
+      yi_log("%@ is trusted but not visible at %@ yet: it appears at the next boot", bundle_id, view);
+    }
+    yi_log("staged %@ — %lu Mach-O(s) trusted. It runs from the next guest boot.", bundle_id, (unsigned long)cdhashes.count);
     if (yi_request_restart() != 0)
-      yi_log("could not request a restart automatically — restart the guest VM to finish installing %@.", bundle_id);
+      yi_log("could not leave the restart note: restart the guest to finish installing %@.", bundle_id);
+    yi_log("status: restart");
     return 0;
   }
 }
