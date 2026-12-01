@@ -12,12 +12,17 @@ name: metal plug-in and helpers (macOS)
 #   git push -f origin HEAD:ci/metal-plugin
 on:
   push:
-    branches: ['ci/metal-plugin', 'ci/appinst']
+    # ci/appinst-std: the same build on a standard GitHub macOS runner (free minutes) instead of the xcode-27 larger
+    # runner, which stopped being assigned on 2026-12-01 (budget, most likely)
+    branches: ['ci/metal-plugin', 'ci/appinst', 'ci/appinst-std']
   workflow_dispatch:
     inputs:
       xcode:
         description: 'Xcode on the runner (the Mac build host of 2026-11-12 used 27.2)'
         default: '27.2'
+      runner:
+        description: 'runs-on: xcode-27 (larger runner) or a standard image such as macos-26'
+        default: 'xcode-27'
 permissions:
   contents: read
 defaults:
@@ -25,13 +30,22 @@ defaults:
     shell: bash  # -eo pipefail: a failure inside a pipe stops the step
 jobs:
   metal:
-    runs-on: xcode-27
+    runs-on: ${{ (github.ref_name == 'ci/appinst-std' && 'macos-26') || inputs.runner || 'xcode-27' }}
     timeout-minutes: 120
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ inputs.xcode || '27.2' }}.app/Contents/Developer
       P: profiles/ios-27.0.1-iPhone18,2.toml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Xcode on this runner (a standard image may carry another 27.x than the pinned one)
+        run: |
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          if [ ! -d "$DEVELOPER_DIR" ]; then
+            x=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)
+            [ -n "$x" ] || { echo "no Xcode 27 on this runner (above): the iPhoneOS 27 SDK is needed" >&2; exit 1; }
+            echo "DEVELOPER_DIR=$x/Contents/Developer" >> "$GITHUB_ENV"
+            echo "using $x instead of $DEVELOPER_DIR"
+          fi
       - name: The key is set
         env:
           KEY: ${{ secrets.METAL_ARTIFACT_KEY }}
