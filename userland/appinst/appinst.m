@@ -21,7 +21,6 @@
 #include "sign.h"
 #include "unzip.h"
 
-extern char **environ;
 
 static void logln(const char *fmt, ...) {
   va_list ap; va_start(ap, fmt);
@@ -31,13 +30,14 @@ static void logln(const char *fmt, ...) {
   va_end(ap);
 }
 
-static int run(const char *const argv[]) {
-  pid_t pid;
-  int rc = posix_spawn(&pid, argv[0], NULL, NULL, (char *const *)argv, environ);
-  if (rc != 0) { errno = rc; return -1; }
-  int status = 0;
-  if (waitpid(pid, &status, 0) < 0) return -1;
-  if (WIFEXITED(status)) return WEXITSTATUS(status);
+// mkdir -p. A component that exists answers EROFS/EPERM instead of EEXIST on the sealed system volume (/private),
+// so a failed mkdir is fine when the path is already a directory.
+static int mkdir_ok(const char *path, mode_t mode) {
+  if (mkdir(path, mode) == 0 || errno == EEXIST) return 0;
+  int e = errno;
+  struct stat st;
+  if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) return 0;
+  errno = e;
   return -1;
 }
 
@@ -45,13 +45,14 @@ static int mkdirs(const char *path, mode_t mode) {
   char tmp[PATH_MAX];
   snprintf(tmp, sizeof tmp, "%s", path);
   for (char *p = tmp + 1; *p; p++)
-    if (*p == '/') { *p = 0; mkdir(tmp, mode); *p = '/'; }
-  return (mkdir(tmp, mode) != 0 && errno != EEXIST) ? -1 : 0;
+    if (*p == '/') { *p = 0; mkdir_ok(tmp, mode); *p = '/'; }
+  if (mkdir_ok(tmp, mode) != 0) { logln("mkdir %s: %s", tmp, strerror(errno)); return -1; }
+  return 0;
 }
 
 static void rm_rf(const char *path) {
-  const char *const argv[] = {"/bin/rm", "-rf", path, NULL};
-  (void)run(argv);
+  // the guest has no /bin/rm: remove in-process
+  [NSFileManager.defaultManager removeItemAtPath:@(path) error:nil];
 }
 
 // Recursively chown a tree. The data container must belong to mobile (uid/gid 501) or the app cannot write it.

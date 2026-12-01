@@ -22,18 +22,36 @@ static int fail(char *err, int errsz, const char *msg) {
   return -1;
 }
 
+// mkdir that accepts a directory already there. On the guest a component on the sealed, read-only system volume
+// (/private) answers EROFS (or EPERM under the sandbox) rather than EEXIST even though it exists, so a failed mkdir
+// is fine when the path is a directory.
+static int mkdir_ok(const char *path) {
+  if (mkdir(path, 0755) == 0 || errno == EEXIST) return 0;
+  int e = errno;
+  struct stat st;
+  if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) return 0;
+  errno = e;
+  return -1;
+}
+
 // mkdir -p for the directory part of `path` (which lives under dest). Also used for a bare dir entry.
-static int mkdirs(const char *path) {
+// On failure `failed` holds the component that could not be made (errno is kept).
+static int mkdirs(const char *path, char *failed, size_t failedsz) {
   char tmp[4096];
   snprintf(tmp, sizeof tmp, "%s", path);
   for (char *p = tmp + 1; *p; p++) {
     if (*p == '/') {
       *p = 0;
-      if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return -1;
+      if (mkdir_ok(tmp) != 0) { snprintf(failed, failedsz, "%s", tmp); return -1; }
       *p = '/';
     }
   }
   return 0;
+}
+
+static int fail_path(char *err, int errsz, const char *what, const char *path) {
+  if (err && errsz > 0) snprintf(err, errsz, "%s %s: %s", what, path, strerror(errno));
+  return -1;
 }
 
 // Reject zip-slip: no leading '/', no "." / ".." components, no backslashes.
@@ -117,7 +135,7 @@ int unzip_extract(const char *zip, const char *dest, char *err, int errsz) {
   if (cd_off == 0xFFFFFFFFu || cd_size == 0xFFFFFFFFu) { free(data); return fail(err, errsz, "zip64 not supported"); }
   if ((size_t)cd_off + cd_size > len) { free(data); return fail(err, errsz, "central directory out of range"); }
 
-  if (mkdir(dest, 0755) != 0 && errno != EEXIST) { free(data); return fail(err, errsz, "cannot create dest dir"); }
+  if (mkdir_ok(dest) != 0) { free(data); return fail_path(err, errsz, "cannot create dest dir", dest); }
 
   size_t p = cd_off;
   for (uint16_t e = 0; e < entries; e++) {
@@ -148,10 +166,11 @@ int unzip_extract(const char *zip, const char *dest, char *err, int errsz) {
     char out_path[4096];
     snprintf(out_path, sizeof out_path, "%s/%s", dest, name);
     if (is_dir) {
-      if (mkdir(out_path, 0755) != 0 && errno != EEXIST) { free(data); return fail(err, errsz, "mkdir failed"); }
+      if (mkdir_ok(out_path) != 0) { free(data); return fail_path(err, errsz, "mkdir", out_path); }
       continue;
     }
-    if (mkdirs(out_path) != 0) { free(data); return fail(err, errsz, "mkdir -p failed"); }
+    char failed[4096];
+    if (mkdirs(out_path, failed, sizeof failed) != 0) { free(data); return fail_path(err, errsz, "mkdir -p", failed); }
 
     // Local file header gives the real data offset (its name/extra lengths can differ from the CD's).
     if (lfh_off + 30 > len || rd32(data + lfh_off) != LFH_SIG) { free(data); return fail(err, errsz, "bad local header"); }
