@@ -1,6 +1,6 @@
-// sign.h — on-device ad-hoc code signing for appinst (see sign.c).
-#ifndef APPINST_SIGN_H
-#define APPINST_SIGN_H
+// sign.h — on-device ad-hoc code signing for Yumi Installer (see sign.c).
+#ifndef ONEIOS_YI_SIGN_H
+#define ONEIOS_YI_SIGN_H
 #include <stdint.h>
 #include <stddef.h>
 

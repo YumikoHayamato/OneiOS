@@ -1,33 +1,39 @@
-// appinst — on-device .ipa installer for the OneiOS guest. See appinst.h for the two-phase contract and README.md.
+// yumi-installerd — Yumi Installer's engine, the on-device .ipa installer of the OneiOS guest. See engine.h for the
+// contract and README.md.
 //
-// Hard rule: the input .ipa must already be DECRYPTED. appinst never strips FairPlay/DRM. A still-encrypted
+// Hard rule: the input .ipa must already be DECRYPTED. Yumi Installer never strips FairPlay/DRM. A still-encrypted
 // slice (cryptid=1) is detected and the install is refused.
 #import <Foundation/Foundation.h>
 
 #include <dirent.h>
 #include <errno.h>
 #include <limits.h>
-#include <spawn.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
-#include "appinst.h"
+#include "engine.h"
 #include "macho.h"
 #include "sign.h"
 #include "unzip.h"
 
 
-// NSString formatting, so %@ works beside the C conversions (vfprintf printed "@" for an object).
-static void logln(const char *fmt, ...) {
+int yi_log_fd = -1;
+
+// NSString formatting, so %@ works beside the C conversions (vfprintf printed "@" for an object). Each line goes to
+// stderr (the service log) and, while the daemon serves the app, to the app's socket.
+void yi_log(const char *fmt, ...) {
   va_list ap; va_start(ap, fmt);
   NSString *s = [[NSString alloc] initWithFormat:@(fmt) arguments:ap];
   va_end(ap);
-  fprintf(stderr, "appinst: %s\n", s.UTF8String);
+  const char *line = s.UTF8String ?: "";
+  fprintf(stderr, "yumi-installer: %s\n", line);
+  if (yi_log_fd >= 0) {
+    dprintf(yi_log_fd, "%s\n", line);
+  }
 }
 
 // mkdir -p. A component that exists answers EROFS/EPERM instead of EEXIST on the sealed system volume (/private),
@@ -46,7 +52,7 @@ static int mkdirs(const char *path, mode_t mode) {
   snprintf(tmp, sizeof tmp, "%s", path);
   for (char *p = tmp + 1; *p; p++)
     if (*p == '/') { *p = 0; mkdir_ok(tmp, mode); *p = '/'; }
-  if (mkdir_ok(tmp, mode) != 0) { logln("mkdir %s: %s", tmp, strerror(errno)); return -1; }
+  if (mkdir_ok(tmp, mode) != 0) { yi_log("mkdir %s: %s", tmp, strerror(errno)); return -1; }
   return 0;
 }
 
@@ -84,46 +90,46 @@ static NSString *hex_of(const uint8_t *b, int n) {
 
 // ---- write the trust inbox JSON (owner-trust-extra shape) ----
 static int write_trust_inbox(NSString *bundle_id, NSArray<NSString *> *cdhashes_hex) {
-  mkdirs(APPINST_TRUST_INBOX, 0755);
+  mkdirs(YI_TRUST_INBOX, 0755);
   NSDictionary *doc = @{ @"cdhashes": cdhashes_hex, @"category": @0, @"bundle_id": bundle_id };
   NSError *err = nil;
   NSData *json = [NSJSONSerialization dataWithJSONObject:doc options:NSJSONWritingPrettyPrinted error:&err];
-  if (!json) { logln("trust inbox json: %s", err.localizedDescription.UTF8String); return -1; }
-  NSString *path = [NSString stringWithFormat:@"%s/%@.json", APPINST_TRUST_INBOX, bundle_id];
-  if (![json writeToFile:path atomically:YES]) { logln("cannot write %s", path.UTF8String); return -1; }
+  if (!json) { yi_log("trust inbox json: %s", err.localizedDescription.UTF8String); return -1; }
+  NSString *path = [NSString stringWithFormat:@"%s/%@.json", YI_TRUST_INBOX, bundle_id];
+  if (![json writeToFile:path atomically:YES]) { yi_log("cannot write %s", path.UTF8String); return -1; }
   return 0;
 }
 
 // ======================================================================================================
 // Phase 1: install
 // ======================================================================================================
-int appinst_install(const char *ipa_path) {
+int yi_install(const char *ipa_path) {
   @autoreleasepool {
     NSFileManager *fm = NSFileManager.defaultManager;
-    if (![fm fileExistsAtPath:@(ipa_path)]) { logln("no such file: %s", ipa_path); return 1; }
+    if (![fm fileExistsAtPath:@(ipa_path)]) { yi_log("no such file: %s", ipa_path); return 1; }
 
-    mkdirs(APPINST_WORK, 0755);
+    mkdirs(YI_WORK, 0755);
     char work_c[PATH_MAX];
-    snprintf(work_c, sizeof work_c, "%s/%d", APPINST_WORK, (int)getpid());
+    snprintf(work_c, sizeof work_c, "%s/%d", YI_WORK, (int)getpid());
     rm_rf(work_c);
     NSString *work = @(work_c);
 
     char err[256];
-    logln("unzipping %s", ipa_path);
-    if (unzip_extract(ipa_path, work_c, err, sizeof err) != 0) { logln("unzip: %s", err); rm_rf(work_c); return 1; }
+    yi_log("unzipping %s", ipa_path);
+    if (unzip_extract(ipa_path, work_c, err, sizeof err) != 0) { yi_log("unzip: %s", err); rm_rf(work_c); return 1; }
 
     NSString *app = find_dot_app(work);
-    if (!app) { logln("no Payload/*.app in the .ipa"); rm_rf(work_c); return 1; }
+    if (!app) { yi_log("no Payload/*.app in the .ipa"); rm_rf(work_c); return 1; }
 
     NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[app stringByAppendingPathComponent:@"Info.plist"]];
     NSString *bundle_id = info[@"CFBundleIdentifier"];
     NSString *exe = info[@"CFBundleExecutable"];
-    if (!bundle_id || !exe) { logln("Info.plist has no CFBundleIdentifier/CFBundleExecutable"); rm_rf(work_c); return 1; }
-    logln("app %@ (%@)", bundle_id, info[@"CFBundleName"] ?: exe);
+    if (!bundle_id || !exe) { yi_log("Info.plist has no CFBundleIdentifier/CFBundleExecutable"); rm_rf(work_c); return 1; }
+    yi_log("app %@ (%@)", bundle_id, info[@"CFBundleName"] ?: exe);
 
     NSMutableArray<NSString *> *machos = [NSMutableArray array];
     collect_machos(app, machos);
-    if (machos.count == 0) { logln("no Mach-O found in the bundle"); rm_rf(work_c); return 1; }
+    if (machos.count == 0) { yi_log("no Mach-O found in the bundle"); rm_rf(work_c); return 1; }
 
     NSString *main_exe = [app stringByAppendingPathComponent:exe];
     NSMutableArray<NSString *> *cdhashes = [NSMutableArray array];
@@ -135,12 +141,12 @@ int appinst_install(const char *ipa_path) {
       const char *arch = NULL;
       macho_err te = macho_thin(mc, &arch);
       if (te == MACHO_ENCRYPTED) {
-        logln("REFUSED: %s is still encrypted (cryptid=1). This .ipa is not decrypted; appinst does not strip DRM.",
+        yi_log("REFUSED: %s is still encrypted (cryptid=1). This .ipa is not decrypted; Yumi Installer does not strip DRM.",
               m.lastPathComponent.UTF8String);
         rm_rf(work_c); return 2;
       }
       if (te == MACHO_NOT_MACHO) continue;          // shouldn't happen (we filtered), but be safe
-      if (te != MACHO_OK) { logln("thin %s: %s", m.lastPathComponent.UTF8String, macho_strerror(te)); rm_rf(work_c); return 1; }
+      if (te != MACHO_OK) { yi_log("thin %s: %s", m.lastPathComponent.UTF8String, macho_strerror(te)); rm_rf(work_c); return 1; }
 
       BOOL is_main = [m isEqualToString:main_exe];
 
@@ -151,43 +157,43 @@ int appinst_install(const char *ipa_path) {
       uint8_t cd[SIGN_CDHASH_LEN];
       const char *ident = is_main ? bundle_id.UTF8String : m.lastPathComponent.UTF8String;
       sign_err sr = macho_sign_adhoc(mc, ident, cd);
-      if (sr != SIGN_OK) { logln("sign %s: %s", m.lastPathComponent.UTF8String, sign_strerror(sr)); rm_rf(work_c); return 1; }
+      if (sr != SIGN_OK) { yi_log("sign %s: %s", m.lastPathComponent.UTF8String, sign_strerror(sr)); rm_rf(work_c); return 1; }
 
       // 3) verify: read the CDHash back from the file we just wrote (catches a malformed signature) and
       //    confirm it matches what the signer reported.
       uint8_t cd2[MACHO_CDHASH_LEN];
       macho_err ce = macho_cdhash(mc, cd2);
       if (ce != MACHO_OK || memcmp(cd, cd2, SIGN_CDHASH_LEN) != 0) {
-        logln("cdhash readback %s: %s", m.lastPathComponent.UTF8String, ce == MACHO_OK ? "mismatch" : macho_strerror(ce));
+        yi_log("cdhash readback %s: %s", m.lastPathComponent.UTF8String, ce == MACHO_OK ? "mismatch" : macho_strerror(ce));
         rm_rf(work_c); return 1; }
       [cdhashes addObject:hex_of(cd, SIGN_CDHASH_LEN)];
-      logln("signed %-28s %s", m.lastPathComponent.UTF8String, arch);
+      yi_log("signed %-28s %s", m.lastPathComponent.UTF8String, arch);
     }
 
     // 5) trust inbox (xnuhost folds these into the owner trust module at the next boot).
     if (write_trust_inbox(bundle_id, cdhashes) != 0) { rm_rf(work_c); return 1; }
 
-    // 6) place the bundle where oneios-appreg finds it at the next boot (APPINST_APPS_ROOT), replacing an older copy.
-    mkdirs(APPINST_APPS_ROOT, 0755);
-    NSString *dest_app = [@(APPINST_APPS_ROOT) stringByAppendingPathComponent:app.lastPathComponent];
+    // 6) place the bundle where oneios-appreg finds it at the next boot (YI_APPS_ROOT), replacing an older copy.
+    mkdirs(YI_APPS_ROOT, 0755);
+    NSString *dest_app = [@(YI_APPS_ROOT) stringByAppendingPathComponent:app.lastPathComponent];
     if ([fm fileExistsAtPath:dest_app]) rm_rf(dest_app.fileSystemRepresentation);
     NSError *mv = nil;
-    if (![fm moveItemAtPath:app toPath:dest_app error:&mv]) { logln("place bundle: %s", mv.localizedDescription.UTF8String);
+    if (![fm moveItemAtPath:app toPath:dest_app error:&mv]) { yi_log("place bundle: %s", mv.localizedDescription.UTF8String);
       rm_rf(work_c); return 1; }
-    logln("placed %@", dest_app);
+    yi_log("placed %@", dest_app);
 
     // 7) pending marker for phase 2 (registration after the restart makes the CDHashes valid).
-    mkdirs(APPINST_PENDING, 0755);
+    mkdirs(YI_PENDING, 0755);
     NSDictionary *marker = @{ @"bundle_id": bundle_id, @"app_path": dest_app };
-    NSString *marker_path = [NSString stringWithFormat:@"%s/%@.plist", APPINST_PENDING, bundle_id];
+    NSString *marker_path = [NSString stringWithFormat:@"%s/%@.plist", YI_PENDING, bundle_id];
     [marker writeToFile:marker_path atomically:YES];
 
     rm_rf(work_c);
-    logln("staged %@ — %lu Mach-O(s) trusted. Restart the guest to finish.", bundle_id, (unsigned long)cdhashes.count);
+    yi_log("staged %@ — %lu Mach-O(s) trusted. It runs from the next guest boot.", bundle_id, (unsigned long)cdhashes.count);
 
     // 8) ask for the guest-VM restart that commits the trust cache.
-    if (appinst_request_restart() != 0)
-      logln("could not request a restart automatically — restart the guest VM to finish installing %@.", bundle_id);
+    if (yi_request_restart() != 0)
+      yi_log("could not request a restart automatically — restart the guest VM to finish installing %@.", bundle_id);
     return 0;
   }
 }
@@ -195,31 +201,31 @@ int appinst_install(const char *ipa_path) {
 // ======================================================================================================
 // Phase 2: finalize (run at boot, after xnuhost injected the new CDHashes)
 // ======================================================================================================
-int appinst_finalize(void) {
+int yi_finalize(void) {
   @autoreleasepool {
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSArray *pend = [fm contentsOfDirectoryAtPath:@(APPINST_PENDING) error:nil];
+    NSArray *pend = [fm contentsOfDirectoryAtPath:@(YI_PENDING) error:nil];
     if (pend.count == 0) return 0;
     int failures = 0;
     for (NSString *name in pend) {
       if (![name.pathExtension isEqualToString:@"plist"]) continue;
-      NSString *mp = [@(APPINST_PENDING) stringByAppendingPathComponent:name];
+      NSString *mp = [@(YI_PENDING) stringByAppendingPathComponent:name];
       NSDictionary *m = [NSDictionary dictionaryWithContentsOfFile:mp];
       NSString *app_path = m[@"app_path"], *bundle_id = m[@"bundle_id"];
-      if (!app_path || !bundle_id) { logln("%@: no app_path/bundle_id: marker dropped", name); [fm removeItemAtPath:mp error:nil]; continue; }
+      if (!app_path || !bundle_id) { yi_log("%@: no app_path/bundle_id: marker dropped", name); [fm removeItemAtPath:mp error:nil]; continue; }
       if (![fm fileExistsAtPath:app_path]) {
-        logln("%@: %@ is gone: marker dropped (install it again)", bundle_id, app_path);
+        yi_log("%@: %@ is gone: marker dropped (install it again)", bundle_id, app_path);
         [fm removeItemAtPath:mp error:nil]; continue;
       }
-      // oneios-appreg registers the bundles of APPINST_APPS_ROOT at every boot, through the kernel's view over
+      // oneios-appreg registers the bundles of YI_APPS_ROOT at every boot, through the kernel's view over
       // /Applications; this only reports whether the app is there yet and keeps the marker until it is.
       NSString *view = [@"/Applications" stringByAppendingPathComponent:app_path.lastPathComponent];
       if ([fm fileExistsAtPath:view]) {
-        logln("%@: visible at %@ (oneios-appreg registers it): installed", bundle_id, view);
+        yi_log("%@: visible at %@ (oneios-appreg registers it): installed", bundle_id, view);
         [fm removeItemAtPath:mp error:nil];
       } else {
         failures++;
-        logln("%@: %@ placed, not yet visible at %@ (oneios-appreg copies it at boot): kept pending", bundle_id, app_path, view);
+        yi_log("%@: %@ placed, not yet visible at %@ (oneios-appreg copies it at boot): kept pending", bundle_id, app_path, view);
       }
     }
     return failures ? 1 : 0;
@@ -228,16 +234,16 @@ int appinst_finalize(void) {
 
 static int usage(void) {
   fprintf(stderr,
-    "usage: appinst install FILE.ipa    stage a decrypted .ipa (phase 1), then request a guest restart\n"
-    "       appinst finalize            register staged apps after the restart (phase 2; run at boot)\n"
-    "       appinst serve [PORT]        localhost install page (default %d)\n", APPINST_HTTP_PORT);
+    "usage: yumi-installerd install FILE.ipa   install a decrypted .ipa; it runs from the next guest boot\n"
+    "       yumi-installerd finalize           report the pending installs (run at boot)\n"
+    "       yumi-installerd daemon             serve Yumi Installer (the app) on %s\n", YI_SOCKET);
   return 2;
 }
 
 int main(int argc, char **argv) {
   if (argc < 2) return usage();
-  if (!strcmp(argv[1], "install") && argc == 3) return appinst_install(argv[2]);
-  if (!strcmp(argv[1], "finalize") && argc == 2) return appinst_finalize();
-  if (!strcmp(argv[1], "serve")) return appinst_serve(argc >= 3 ? atoi(argv[2]) : APPINST_HTTP_PORT);
+  if (!strcmp(argv[1], "install") && argc == 3) return yi_install(argv[2]);
+  if (!strcmp(argv[1], "finalize") && argc == 2) return yi_finalize();
+  if (!strcmp(argv[1], "daemon") && argc == 2) return yi_daemon();
   return usage();
 }

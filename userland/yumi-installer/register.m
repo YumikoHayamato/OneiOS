@@ -1,5 +1,5 @@
 // register.m — phase 2 registration of an already-placed, now-trusted app bundle with LaunchServices, so it
-// appears on SpringBoard's Home Screen. Called by `appinst finalize` after the guest restart has made the
+// appears on SpringBoard's Home Screen. Called by `yumi-installerd finalize` after the guest restart has made the
 // bundle's CDHashes valid in the trust cache.
 //
 // We register the bundle in place (it already lives under /var/containers/Bundle/Application/<UUID>) rather
@@ -48,7 +48,7 @@ static NSDictionary *registration_dict(NSString *app_path, NSString *bundle_id) 
   return d;
 }
 
-int appinst_register_bundle(const char *app_path_c, const char *bundle_id_c, char *err, int errsz) {
+int yi_register_bundle(const char *app_path_c, const char *bundle_id_c, char *err, int errsz) {
   @autoreleasepool {
     NSString *app_path = @(app_path_c);
     NSString *bundle_id = @(bundle_id_c);

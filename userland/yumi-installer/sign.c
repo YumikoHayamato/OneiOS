@@ -1,6 +1,6 @@
 // sign.c — ad-hoc code signature for a thin arm64/arm64e Mach-O, made ON THE DEVICE (no cctools, no ldid).
 //
-// It is the C port of scripts/ios/ios-sign.py's ad-hoc path, for appinst: on the phone there is no Python and no
+// It is the C port of scripts/ios/ios-sign.py's ad-hoc path, for Yumi Installer: on the phone there is no Python and no
 // codesign_allocate. We lean on one fact true of every .ipa Mach-O: it is already signed, so it carries an
 // LC_CODE_SIGNATURE and its embedded signature is the last thing in the file (at the end of __LINKEDIT). So we do
 // not have to make room the way codesign_allocate does — we rebuild the signature over everything before the old

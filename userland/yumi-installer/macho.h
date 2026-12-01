@@ -1,8 +1,8 @@
-// Mach-O helpers for appinst: thin a fat binary to the guest's arm64e (or arm64), refuse an encrypted
+// Mach-O helpers for Yumi Installer: thin a fat binary to the guest's arm64e (or arm64), refuse an encrypted
 // (FairPlay, cryptid=1) slice, and read back the CDHash the trust cache needs. Thin 64-bit only, like
 // scripts/ios/ios-sign.py. See README.md.
-#ifndef ONEIOS_APPINST_MACHO_H
-#define ONEIOS_APPINST_MACHO_H
+#ifndef ONEIOS_YI_MACHO_H
+#define ONEIOS_YI_MACHO_H
 
 #include <stdbool.h>
 #include <stddef.h>

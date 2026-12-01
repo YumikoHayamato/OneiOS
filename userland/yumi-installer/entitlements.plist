@@ -14,7 +14,7 @@
   <!-- installd/MobileInstallation fallback path (register.m "open items"). -->
   <key>com.apple.private.mobileinstall.allowedSPI</key>
   <array><string>Install</string><string>Lookup</string><string>Browse</string></array>
-  <!-- These are honored because appinst itself is ad-hoc signed and its CDHash is in the owner trust cache,
+  <!-- These are honored because the engine is ad-hoc signed and its CDHash is in the owner trust cache,
        exactly like the Metal plugin and the other helpers. -->
 </dict>
 </plist>
