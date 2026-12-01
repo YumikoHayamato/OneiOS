@@ -41,8 +41,11 @@ jobs:
         run: |
           ls -d /Applications/Xcode*.app 2>/dev/null || true
           if [ ! -d "$DEVELOPER_DIR" ]; then
+            # the newest 27.x; else the newest 26.x: its iPhoneOS 26 SDK gives the headers, the link is against the
+            # guest's own iOS 27 stubs (out/ios27-tbd) and the target stays arm64e-apple-ios27.0 (scripts/ios/env.sh)
             x=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)
-            [ -n "$x" ] || { echo "no Xcode 27 on this runner (above): the iPhoneOS 27 SDK is needed" >&2; exit 1; }
+            [ -n "$x" ] || x=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+            [ -n "$x" ] || { echo "no Xcode 27 or 26 on this runner (above)" >&2; exit 1; }
             echo "DEVELOPER_DIR=$x/Contents/Developer" >> "$GITHUB_ENV"
             echo "using $x instead of $DEVELOPER_DIR"
           fi
