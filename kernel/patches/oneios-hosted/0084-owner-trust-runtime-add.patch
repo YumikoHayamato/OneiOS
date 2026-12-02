@@ -36,7 +36,22 @@ index a411af4..c0b7ace 100644
  #endif /* XNU_HOSTED || XNU_ONEIOS_NATIVE */
  
  SECURITY_READ_ONLY_LATE(uint32_t) num_static_trust_caches = 0;
-@@ -1409,3 +1393,158 @@ static_trust_cache_capabilities(
+@@ -638,7 +622,14 @@ trust_cache_runtime_init(void)
+ #endif
+ 
+ #ifdef XNU_PLATFORM_BridgeOS
+ 	allow_legacy_caches = true;
+ #endif
++#if (XNU_HOSTED || XNU_ONEIOS_NATIVE) && !CONFIG_SPTM && !PMAP_CS_PPL_MONITOR
++	/*
++	 * OneiOS 0084: the owner modules loaded at runtime go in as legacy (loadable) trust caches, which libTrustCache
++	 * keeps in the mutable runtime; engineering ones live in the immutable runtime, read-only once the kernel is up.
++	 */
++	allow_legacy_caches = true;
++#endif
+ 
+ 	/* Image4 interface needs to be available */
+@@ -1409,3 +1400,167 @@ static_trust_cache_capabilities(
  
  	return KERN_SUCCESS;
  }
@@ -102,8 +117,11 @@ index a411af4..c0b7ace 100644
 + * OneiOS (0084): owner trust modules loaded while the guest runs, so Yumi Installer's engine makes a freshly signed
 + * app trusted at once, with no restart.  sysctl security.codesigning.trustcaches.oneios_owner_add takes one module
 + * (version 2, entries sorted, UUID = the first 16 bytes of the SHA-256 of its entries: the boot owner module's own
-+ * shape) and loads it into the runtime as an engineering trust cache, the way load_static_trust_cache loads the boot
-+ * modules.  Its UUID joins the owner set, so 0083's arm64 rule applies to it too.
++ * shape) and loads it into the runtime as a legacy trust cache: a loadable one, kept in the mutable runtime.  Not as an
++ * engineering one, the type of the boot modules: libTrustCache links those into the immutable runtime
++ * (trust_cache_rt_storage, SECURITY_READ_ONLY_LATE), and writing it after lockdown panicked the guest on 2026-12-02
++ * ("Unexpected fault in kernel static region", far = trust_cache_rt_storage + 0x18, engineeringTCHead).  Its UUID
++ * joins the owner set, so 0083's arm64 rule applies to it too.
 + *
 + * Who may call: a root process whose code is valid and a platform binary, whose signing identifier is
 + * "com.oneios.yumi-installerd" and whose CDHash is in an owner module (the engine of userland/yumi-installer, trusted
@@ -170,7 +188,13 @@ index a411af4..c0b7ace 100644
 +		kfree_data(module, len);
 +		return ENOSPC;
 +	}
-+	TCReturn_t tc_ret = amfi->TrustCache.loadModule(trust_cache_rt, kTCTypeEngineering, trust_cache, (uintptr_t)module, len);
++	if (!trust_cache_rt->allowLegacyTC) {   /* set by trust_cache_runtime_init above; never the immutable lists */
++		lck_rw_unlock_exclusive(&trust_cache_rt_lock);
++		kfree_type(TrustCache_t, trust_cache);
++		kfree_data(module, len);
++		return ENOTSUP;
++	}
++	TCReturn_t tc_ret = amfi->TrustCache.loadModule(trust_cache_rt, kTCTypeLegacy, trust_cache, (uintptr_t)module, len);
 +	if (tc_ret.error == kTCReturnSuccess) {
 +		memcpy(oneios_runtime_owner_uuids[oneios_runtime_owner_count], module + 4, kUUIDSize);
 +		oneios_runtime_owner_count++;

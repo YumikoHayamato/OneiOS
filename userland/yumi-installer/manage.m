@@ -118,8 +118,25 @@ void yi_record_install(NSString *bundle_id, NSDictionary *info, NSString *app_pa
 }
 
 // One line per installed app, tab-separated: bundle id, name, version, bytes, path.
+// Apps in YI_APPS_ROOT that no record names and that are not OneiOS's own (com.oneios.*): the ones the first
+// installer (appinst, 2026-12-01) placed before records existed, such as Delta. Recorded here so the list shows them
+// and Uninstall works (iOS offers only "Remove from Home Screen" for them: they live in /Applications).
+static void adopt_untracked(void) {
+  NSFileManager *fm = [NSFileManager defaultManager];
+  for (NSString *n in [fm contentsOfDirectoryAtPath:@(YI_APPS_ROOT) error:nil]) {
+    if (![n hasSuffix:@".app"]) continue;
+    NSString *path = [@(YI_APPS_ROOT) stringByAppendingPathComponent:n];
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[path stringByAppendingPathComponent:@"Info.plist"]];
+    NSString *bid = info[@"CFBundleIdentifier"];
+    if (![bid isKindOfClass:[NSString class]] || bid.length == 0 || [bid hasPrefix:@"com.oneios."] || [bid containsString:@"/"]) continue;
+    if ([fm fileExistsAtPath:[NSString stringWithFormat:@"%s/%@.plist", YI_INSTALLED, bid]]) continue;
+    yi_record_install(bid, info, path, @[]);
+  }
+}
+
 int yi_list(int fd) {
   @autoreleasepool {
+    adopt_untracked();
     NSArray *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:@(YI_INSTALLED) error:nil];
     for (NSString *n in [names sortedArrayUsingSelector:@selector(compare:)]) {
       if (![n.pathExtension isEqualToString:@"plist"]) continue;
