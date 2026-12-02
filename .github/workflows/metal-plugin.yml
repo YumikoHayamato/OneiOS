@@ -80,6 +80,9 @@ jobs:
         run: |
           userland/yumi-installer/build.sh
           cat out/userland/yumi-installer/cdhashes.txt
+      - name: GL Probe, why OpenGL ES gets no context (userland/glprobe)
+        run: |
+          userland/glprobe/build.sh
       - name: Metal plug-in
         # "[helpers-only]" in the pushed commit's message skips it (about 30 minutes)
         if: ${{ !contains(github.event.head_commit.message, '[helpers-only]') }}
@@ -101,6 +104,7 @@ jobs:
           mkdir -p ship
           parts=(helpers)
           [ -d out/userland/yumi-installer ] && parts+=(yumi-installer)
+          [ -d out/userland/glprobe ] && parts+=(glprobe)
           [ -d out/userland/NativeAdrenoMetal.bundle ] && parts+=(NativeAdrenoMetal.bundle NativeAdrenoMetal.gpuaddon NativeAdrenoMetal.build.json)
           tar -C out/userland -cf - "${parts[@]}" \
             | zstd -19 -q \
