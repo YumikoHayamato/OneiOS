@@ -85,9 +85,12 @@ static void patch_plugin(void) {
   hook_forward(@"NBObject");
   Class dc = NSClassFromString(devClass);
   SEL q = sel_registerName("newCommandQueueWithDescriptor:");
-  BOOL had = dc && class_getInstanceMethod(dc, q) != NULL;
-  BOOL added = dc && !had && class_addMethod(dc, q, (IMP)queue_with_descriptor, "@@:@");
-  say(@"%@ newCommandQueueWithDescriptor: %@", devClass, had ? @"there already" : added ? @"added (newCommandQueue)" : @"could not be added");
+  // v7: the device class is made from _MTLDevice (objc_allocateClassPair + NBDeviceMethods), whose own
+  // newCommandQueueWithDescriptor: answers nil here: the class's own method is what counts, not an inherited one
+  BOOL inherited = dc && class_getInstanceMethod(dc, q) != NULL;
+  BOOL added = dc && class_addMethod(dc, q, (IMP)queue_with_descriptor, "@@:@");
+  say(@"%@ newCommandQueueWithDescriptor: %@%@", devClass, added ? @"added (newCommandQueue)" : @"its own already (the plug-in has the fix)",
+      inherited ? @", over an inherited one" : @"");
 }
 
 static void probe_iokit(void) {

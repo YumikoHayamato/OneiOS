@@ -131,6 +131,15 @@ if text.count(begin) != 1 or text.count(end) != 1 or text.index(begin) > text.in
     sys.exit('metal: NativeBridgeMetalFrontend.mm: the supportsFamily: caller block is not where it was')
 frontend.write_text(text[:text.index(begin)] + text[text.index(end):])
 print("metal: staged NativeBridgeMetalFrontend.mm: its supportsFamily: caller block removed; build-adreno-metal-plugin.py inserts the base's (RenderBox, WebGPU, ANGLE)")
+# OpenGL ES (02/12, GL Probe v5): AppleMetalGLRenderer's GLDContextRec::initWithShareGroup makes its queue with
+# [device newCommandQueueWithDescriptor:] (isOpenGLQueue YES, maxCommandBufferCount 8) and fails the context on nil
+# (gliCreateContextWithShared 10016, EAGLContext nil); the frontend lacks the call and answerMissing answers nil.
+edit('drivers/AdrenoMetal/NativeBridgeMetalFrontend.mm', [
+    ("- (id<MTLCommandQueue>)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)count {(void)count;return [(id<MTLDevice>)self newCommandQueue];}\n",
+     "- (id<MTLCommandQueue>)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)count {(void)count;return [(id<MTLDevice>)self newCommandQueue];}\n"
+     "- (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(MTLCommandQueueDescriptor *)d {(void)d;return [(id<MTLDevice>)self newCommandQueue];}\n",
+     "newCommandQueueWithDescriptor: (OpenGL ES: AppleMetalGLRenderer's context queue)"),
+])
 # The plug-in's shared cache addresses: upstream's are the iPad17,3 24A446 cache's.
 plugin = root / 'drivers/AdrenoMetal/NativeAdrenoMetalPlugin.mm'
 text = plugin.read_text()
