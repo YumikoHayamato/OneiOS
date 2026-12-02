@@ -409,7 +409,7 @@ fi
 /// `text` before the script's wait for the VM's end (the line that waits `seconds` for crosvm), and `after` right after
 /// `wait $pid; rc=$?` (before the clocks and the caps are put back).
 pub fn around_wait(script: &str, seconds: u32, text: &str, after: &str) -> Result<String> {
-    let wait = format!("t=0\nwhile [ $t -lt {seconds} ] && [ ! -e $D/stop.request ] && kill -0 $pid 2>/dev/null; do sleep 1; t=$((t + 1)); done\nhow=itself\n");
+    let wait = format!("psci=\nwhile [ $el -lt {seconds} ] && [ ! -e $D/stop.request ] && kill -0 $pid 2>/dev/null; do sleep 1; el=$((el + 1))\n");   // the restart loop's wait (0086), per round
     let end = "wait $pid; rc=$?\n";
     if script.matches(wait.as_str()).count() != 1 || script.matches(end).count() != 1 {
         bail!("take23: the boot script has not its one wait for the VM's end and its one `wait $pid`");
@@ -498,9 +498,9 @@ mod tests {
 
     #[test]
     fn the_additions_go_around_the_wait_for_the_end() {
-        let script = "x\nt=0\nwhile [ $t -lt 3600 ] && [ ! -e $D/stop.request ] && kill -0 $pid 2>/dev/null; do sleep 1; t=$((t + 1)); done\nhow=itself\ny\nwait $pid; rc=$?\nthp_restore\n";
+        let script = "x\npsci=\nwhile [ $el -lt 3600 ] && [ ! -e $D/stop.request ] && kill -0 $pid 2>/dev/null; do sleep 1; el=$((el + 1))\ndone\nhow=itself\ny\nwait $pid; rc=$?\nthp_restore\n";
         let s = around_wait(script, 3600, "START\n", "orch_end\n").unwrap();
-        assert!(s.contains("x\nSTART\nt=0\nwhile [ $t -lt 3600 ]") && s.contains("wait $pid; rc=$?\norch_end\nthp_restore\n"));
+        assert!(s.contains("x\nSTART\npsci=\nwhile [ $el -lt 3600 ]") && s.contains("wait $pid; rc=$?\norch_end\nthp_restore\n"));
         assert!(around_wait(script, 900, "START\n", "orch_end\n").is_err());
     }
 }

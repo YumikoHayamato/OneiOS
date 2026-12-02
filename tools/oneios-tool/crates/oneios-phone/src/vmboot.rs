@@ -1186,6 +1186,41 @@ pub fn boot_script_with(l: &Label, seconds: u32, thp: bool, sha: &str, disks: Op
                 .replace(" </dev/null >>$D/touch.txt 2>&1 &\n", "${kl:+ --keys $kl --screen-file $D/screen.off} </dev/null >>$D/touch.txt 2>&1 &\n");
         }
     }
+    // wifictl tap ends when crosvm lets go of the tap (it gives wlan0 back): a restart's crosvm needs it again
+    // (2026-12-02: iOS found no network after the power key)
+    let wifi_again = if wifi_start.is_empty() {
+        String::new()
+    } else {
+        let i = wifi_start.find("if [ -x $D/wifictl ]").expect("WIFI_START's start");
+        format!("wifi_restore\nrm -f $D/wifi.mac\n{}", &wifi_start[i..])
+    };
+    // After each round of the VM (a restart starts another): the touch's forwarder sees crosvm gone and ends
+    let forward_end = if disks.is_some_and(|d| d.input) {
+        "if [ -n \"$forward\" ]; then\n  t=0; while [ $t -lt 3 ] && kill -0 $forward 2>/dev/null; do sleep 1; t=$((t + 1)); done\n  \
+         kill $forward 2>/dev/null; wait $forward 2>/dev/null; forward=\nfi\n"
+            .to_string()
+    } else {
+        String::new()
+    };
+    // iOS powered off: the next press of the power key (pmic_pwrkey, read with getevent, never grabbed) starts it again;
+    // volume down held 10 s still ends the session; so does the time budget
+    let power_wait = if t.takeover && disks.is_some_and(|d| d.input) {
+        concat!(
+            "    pk=$(dev_of pmic_pwrkey)\n",
+            "    if [ -n \"$pk\" ] && [ -c /dev/input/$pk ]; then\n",
+            "      echo \"power: iOS powered off (crosvm exit 0): the power key starts it again, volume down 10 s goes back to One UI\"\n",
+            "      rm -f $D/power.on\n",
+            "      ( getevent -l /dev/input/$pk 2>/dev/null | while read -r a b c e; do case \"$a $b $c $e\" in *KEY_POWER*DOWN*) touch $D/power.on; break ;; esac; done ) &\n",
+            "      pw=$!\n",
+            "      while [ ! -e $D/power.on ] && [ ! -e $D/stop.request ] && [ $el -lt {seconds} ]; do sleep 1; el=$((el + 1)); done\n",
+            "      kill $pw 2>/dev/null; pkill -f \"getevent -l /dev/input/$pk\" 2>/dev/null; wait $pw 2>/dev/null\n",
+            "      if [ -e $D/power.on ]; then rm -f $D/power.on; echo \"power: the power key: starting iOS again\"; continue; fi\n",
+            "    fi\n"
+        )
+        .replace("{seconds}", &seconds.to_string())
+    } else {
+        String::new()
+    };
     // crosvm's Android display blits each frame into the helper's Surface on the GPU with the Vulkan driver it is named (it
     // loads none by itself, and does a CPU copy per frame without one): Droid-VM's Turnip of the package (droidvm::FILES)
     let crosvm_env = if disks.is_some_and(|d| d.scanout.is_some()) {
@@ -1238,7 +1273,19 @@ thp_restore() {{
 fi
 grep -E '^(MemAvailable|SwapFree):' /proc/meminfo | tr -s ' ' | sed 's/^/before /'
 echo "start $(date +%s) up $(cut -d' ' -f1 /proc/uptime)"
-{takeover_stop}{gpu_floor}{wifi_start}{serve_start}pool=
+{takeover_stop}{gpu_floor}{wifi_start}el=0; round=0
+# A restart from iOS (kernel 0086: PSCI SYSTEM_RESET, crosvm exits 32) starts the VM again; a power off (SYSTEM_OFF,
+# exit 0) waits for the power key. The touch's forwarder, the bridge and the screen's helper serve one crosvm each.
+while :; do
+round=$((round + 1))
+if [ $round -gt 1 ]; then
+[ -f $D/serial.txt ] && mv -f $D/serial.txt $D/serial-round$((round - 1)).txt
+# a crosvm ended by kill leaves its control socket: the next one refused to start ("failed to create control server:
+# Address already in use", 2026-12-02)
+rm -f $D/crosvm.sock
+{wifi_again}{touch_find}:
+fi
+{serve_start}pool=
 # crosvm logs at info: at debug its GPU renderer wrote a line per submission and fence (take8: 407 MB in 45 minutes,
 # whose copy at the end broke the adb link and left the session's other files empty)
 set -f
@@ -1248,11 +1295,23 @@ set -f
   --dump-device-tree-blob $D/fdt.dtb{blocks} $D/kernel.img </dev/null >$D/crosvm.log 2>&1 &
 pid=$!
 set +f
-{pool_check}{bridge_start}{vsync_start}{escape_start}{cpu_floor}{thermal_log}t=0
-while [ $t -lt {seconds} ] && [ ! -e $D/stop.request ] && kill -0 $pid 2>/dev/null; do sleep 1; t=$((t + 1)); done
+{pool_check}{bridge_start}if [ $round = 1 ]; then
+{vsync_start}{escape_start}{cpu_floor}{thermal_log}:
+fi
+psci=
+while [ $el -lt {seconds} ] && [ ! -e $D/stop.request ] && kill -0 $pid 2>/dev/null; do sleep 1; el=$((el + 1))
+  # kernel 0086 writes this right before its PSCI call; under Gunyah crosvm does not end on SYSTEM_OFF/RESET
+  psci=$(tail -c 4096 $D/serial.txt 2>/dev/null | grep -o -E "oneios-native: (restart|power off|restart after a panic) through PSCI" | tail -n 1)
+  if [ -n "$psci" ]; then echo "vm: the guest asked: $psci"; sleep 2; break; fi
+done
 how=itself
 if kill -0 $pid 2>/dev/null; then
-  how=stop; $C stop $D/crosvm.sock </dev/null >$D/stop.txt 2>&1; echo "stop: crosvm stop's status $?"
+  [ -n "$psci" ] && echo "vm: crosvm still runs after the guest's PSCI ask: stopping it"
+  # in the background with a limit: with the guest's vCPU held by the hypervisor (a PSCI power off under Gunyah) crosvm
+  # never answers its control socket, and a plain `crosvm stop` waited forever (2026-12-02): the kill below never came
+  how=stop; $C stop $D/crosvm.sock </dev/null >$D/stop.txt 2>&1 &
+  sp=$!; t=0; while [ $t -lt 10 ] && kill -0 $sp 2>/dev/null; do sleep 1; t=$((t + 1)); done
+  if kill -0 $sp 2>/dev/null; then kill -9 $sp 2>/dev/null; echo "stop: crosvm stop did not answer in 10 s"; else wait $sp; echo "stop: crosvm stop's status $?"; fi
   t=0; while [ $t -lt 20 ] && kill -0 $pid 2>/dev/null; do sleep 1; t=$((t + 1)); done
 fi
 if kill -0 $pid 2>/dev/null; then
@@ -1263,8 +1322,18 @@ if kill -0 $pid 2>/dev/null; then
   kill -9 $pid
 fi
 wait $pid; rc=$?
+echo "vm: round $round ended: how $how exit $rc after $el s"
+{bridge_end}{serve_end}{forward_end}case "$psci" in *"power off"*) how=itself; rc=0 ;; *restart*) how=itself; rc=32 ;; esac
+if [ "$how" = itself ] && [ "$pool" != bad ] && [ $round -lt 30 ] && [ $el -lt {seconds} ] && [ ! -e $D/stop.request ]; then
+  if [ $rc = 32 ]; then echo "restart: iOS restarted (crosvm exit 32): starting it again"; continue; fi
+  if [ $rc = 0 ]; then
+{power_wait}    :
+  fi
+fi
+break
+done
 thp_restore
-{boost_end}{wifi_end}{gpu_restore}{cpu_restore}{caps_restore}{bridge_end}{escape_end}{serve_end}{vsync_end}{perf_end}echo "end $(date +%s) up $(cut -d' ' -f1 /proc/uptime) how $how exit $rc"
+{boost_end}{wifi_end}{gpu_restore}{cpu_restore}{caps_restore}{escape_end}{vsync_end}{perf_end}echo "end $(date +%s) up $(cut -d' ' -f1 /proc/uptime) how $how exit $rc"
 dmesg 2>/dev/null | grep -i -E 'gunyah|folio|gh_|crosvm|scm|memextent' | tail -n 80 > $D/dmesg.txt
 if [ "$pool" = bad ]; then end "refused pool: end how $how exit $rc"; else end "end how $how exit $rc"; fi
 "#,
