@@ -12,6 +12,7 @@
 #import <OpenGLES/ES2/gl.h>
 #import <OpenGLES/ES2/glext.h>
 #import <dlfcn.h>
+#import <objc/runtime.h>
 #import <mach/mach.h>
 
 // IOKit has no headers in the iPhoneOS SDK: the few calls used here
@@ -119,6 +120,42 @@ static void probe_renderer_path(void) {
   say(@"gldCreateDevice: returned 0x%x, device %p, status %02x %02x %02x %02x %02x", r, gd, st[0], st[1], st[2], st[3], st[4]);
 }
 
+
+// v3: EAGLContext's own call, made here with the same arguments (OpenGLES 24.0.2, read from its code):
+//   sharegroup = [EAGLSharegroup alloc] init: its _private holds { ?, int kind @+8 (1: the GL engine), pixel format @+0x10,
+//   shared state @+0x18 }; then gli_plugin+0x30 = GLEngine's gliCreateContextWithShared(&ctx, pixel format, shared state,
+//   &buf[0x28], &buf[0x2088], mode) with buf = calloc(0x40e8) and mode 0x10 / 0x20 / 0x40 for ES 1 / 2 / 3.
+static void probe_gli(void) {
+  say(@"== 4b. the GL engine's context call");
+  Class sgc = NSClassFromString(@"EAGLSharegroup");
+  Ivar iv = sgc ? class_getInstanceVariable(sgc, "_private") : NULL;
+  if (!iv) { say(@"EAGLSharegroup._private: not found"); return; }
+  id sg = [sgc new];
+  uint8_t *priv = sg ? *(uint8_t **)((uint8_t *)(__bridge void *)sg + ivar_getOffset(iv)) : NULL;
+  if (!priv) { say(@"sharegroup: %@, private NULL", sg); return; }
+  int kind = *(int *)(priv + 8);
+  void *pf = *(void **)(priv + 0x10), *shared = *(void **)(priv + 0x18);
+  say(@"sharegroup: kind %d (1 = GL engine), pixel format %p, shared state %p", kind, pf, shared);
+  void *h = dlopen("/System/Library/Frameworks/OpenGLES.framework/GLEngine.bundle/GLEngine", RTLD_NOW);
+  int (*cws)(void **, void *, void *, void *, void *, uint32_t) = h ? (int (*)(void **, void *, void *, void *, void *, uint32_t))dlsym(h, "gliCreateContextWithShared") : NULL;
+  if (!cws) { say(@"gliCreateContextWithShared: not found"); return; }
+  const uint32_t modes[3] = { 0x10, 0x20, 0x40 };
+  for (int api = 1; api <= 3; api++) {
+    uint8_t *buf = calloc(1, 0x40e8);
+    void **ctx = (void **)(buf + 0x20);
+    int r = cws(ctx, pf, shared, buf + 0x28, buf + 0x2088, modes[api - 1]);
+    say(@"ES %d: gliCreateContextWithShared returned %d (0x%x), context %p%@", api, r, r, *ctx,
+        r == 10015 ? @" (bad code module)" : r == 10002 ? @" (bad pixel format)" : r == 10003 ? @" (bad renderer info)" : r == 10016 ? @" (bad alloc)" : r == 10008 ? @" (bad value)" : @"");
+    // the buffer is left: a made context points into it
+  }
+  int (*query)(uint32_t, void **, int *) = (int (*)(uint32_t, void **, int *))dlsym(h, "gliQueryRendererInfo");
+  if (query) {
+    void *ri = NULL; int n = -1;
+    int r = query(0xffffffffu, &ri, &n);
+    say(@"gliQueryRendererInfo(all displays): returned %d, renderers %d, info %p", r, n, ri);
+  }
+}
+
 static void probe_eagl(void) {
   say(@"== 4. EAGLContext");
   for (int api = 1; api <= 3; api++) {
@@ -163,6 +200,7 @@ static void probe_eagl(void) {
   probe_dlopen();
   probe_metal();
   probe_renderer_path();
+  probe_gli();
   probe_eagl();
   fflush(stderr);
   if (f && saved >= 0) { dup2(saved, STDERR_FILENO); close(saved); }
