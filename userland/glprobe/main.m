@@ -10,6 +10,7 @@
 #import <Metal/Metal.h>
 #import <OpenGLES/EAGL.h>
 #import <OpenGLES/ES2/gl.h>
+#import <OpenGLES/ES2/glext.h>
 #import <dlfcn.h>
 #import <mach/mach.h>
 
@@ -73,8 +74,8 @@ static void probe_metal(void) {
   id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
   if (!dev) { say(@"MTLCreateSystemDefaultDevice: nil"); return; }
   NSMutableString *fam = [NSMutableString string];
-  for (int f = MTLGPUFamilyApple1; f <= MTLGPUFamilyApple9; f++) if ([dev supportsFamily:(MTLGPUFamily)f]) [fam appendFormat:@" Apple%d", f - MTLGPUFamilyApple1 + 1];
-  for (int f = MTLGPUFamilyCommon1; f <= MTLGPUFamilyCommon3; f++) if ([dev supportsFamily:(MTLGPUFamily)f]) [fam appendFormat:@" Common%d", f - MTLGPUFamilyCommon1 + 1];
+  for (int f = MTLGPUFamilyApple1; f <= MTLGPUFamilyApple9; f++) if ([dev supportsFamily:(MTLGPUFamily)f]) [fam appendFormat:@" Apple%d", (int)(f - MTLGPUFamilyApple1 + 1)];
+  for (int f = MTLGPUFamilyCommon1; f <= MTLGPUFamilyCommon3; f++) if ([dev supportsFamily:(MTLGPUFamily)f]) [fam appendFormat:@" Common%d", (int)(f - MTLGPUFamilyCommon1 + 1)];
   if ([dev supportsFamily:MTLGPUFamilyMetal3]) [fam appendString:@" Metal3"];
   say(@"device: %@ (%@), families:%@", dev.name, NSStringFromClass([(id)dev class]), fam.length ? fam : @" none");
   NSString *lib = @"/System/Library/Extensions/AppleMetalGLRenderer.bundle/default.metallib";
