@@ -93,6 +93,32 @@ static void probe_metal(void) {
   say(@"its functions: %lu made, %lu refused%@", (unsigned long)ok, (unsigned long)bad, firstBad ? [@", first refused: " stringByAppendingString:firstBad] : @"");
 }
 
+
+static void probe_renderer_path(void) {
+  say(@"== 3b. the renderer's own way");
+  NSString *bpath = @"/System/Library/Extensions/AppleMetalGLRenderer.bundle";
+  NSBundle *byId = [NSBundle bundleWithIdentifier:@"com.apple.opengl.gldrenderermetal"];
+  CFBundleRef cfById = CFBundleGetBundleWithIdentifier(CFSTR("com.apple.opengl.gldrenderermetal"));
+  NSBundle *byPath = [NSBundle bundleWithPath:bpath];
+  say(@"bundle by identifier: %@; CFBundle by identifier: %@", byId ? byId.bundlePath : @"nil", cfById ? @"yes" : @"nil");
+  say(@"bundle by path: %@, identifier %@, Info.plist keys %lu, executable %@", byPath ? @"yes" : @"nil", byPath.bundleIdentifier,
+      (unsigned long)byPath.infoDictionary.count, byPath.executablePath);
+  id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+  for (NSBundle *b in @[ byId ?: (id)NSNull.null, byPath ?: (id)NSNull.null ]) {
+    if ((id)b == NSNull.null) continue;
+    NSError *err = nil;
+    id<MTLLibrary> l = [dev newDefaultLibraryWithBundle:b error:&err];
+    say(@"newDefaultLibraryWithBundle(%@): %@", b == byId ? @"by identifier" : @"by path", l ? [NSString stringWithFormat:@"%lu functions", (unsigned long)l.functionNames.count] : err);
+  }
+  void *h = dlopen("/System/Library/Extensions/AppleMetalGLRenderer.bundle/AppleMetalGLRenderer", RTLD_NOW);
+  int (*create)(void **, void *, void *) = h ? (int (*)(void **, void *, void *))dlsym(h, "gldCreateDevice") : NULL;
+  if (!create) { say(@"gldCreateDevice: not found"); return; }
+  uint8_t st[64] = {0};
+  void *gd = NULL;
+  int r = create(&gd, NULL, st);
+  say(@"gldCreateDevice: returned 0x%x, device %p, status %02x %02x %02x %02x %02x", r, gd, st[0], st[1], st[2], st[3], st[4]);
+}
+
 static void probe_eagl(void) {
   say(@"== 4. EAGLContext");
   for (int api = 1; api <= 3; api++) {
@@ -136,6 +162,7 @@ static void probe_eagl(void) {
   probe_iokit();
   probe_dlopen();
   probe_metal();
+  probe_renderer_path();
   probe_eagl();
   fflush(stderr);
   if (f && saved >= 0) { dup2(saved, STDERR_FILENO); close(saved); }
