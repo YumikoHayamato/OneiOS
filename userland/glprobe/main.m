@@ -13,6 +13,7 @@
 #import <OpenGLES/ES2/glext.h>
 #import <dlfcn.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <mach/mach.h>
 
 // IOKit has no headers in the iPhoneOS SDK: the few calls used here
@@ -130,7 +131,8 @@ static void probe_gli(void) {
   Class sgc = NSClassFromString(@"EAGLSharegroup");
   Ivar iv = sgc ? class_getInstanceVariable(sgc, "_private") : NULL;
   if (!iv) { say(@"EAGLSharegroup._private: not found"); return; }
-  id sg = [sgc new];
+  // -[EAGLSharegroup init] is an empty stub that returns nothing usable: EAGLContext makes it with initWithAPI:sharedWithCompute:
+  id sg = ((id (*)(id, SEL, NSUInteger, id))objc_msgSend)([sgc alloc], sel_registerName("initWithAPI:sharedWithCompute:"), 2, nil);
   uint8_t *priv = sg ? *(uint8_t **)((uint8_t *)(__bridge void *)sg + ivar_getOffset(iv)) : NULL;
   if (!priv) { say(@"sharegroup: %@, private NULL", sg); return; }
   int kind = *(int *)(priv + 8);
@@ -179,6 +181,44 @@ static void probe_eagl(void) {
   }
 }
 
+
+// v4: eagl_init's pixel format, asked of GLEngine by hand (OpenGLES 24.0.2): gliChoosePixelFormat(&pf, attribs) with
+// attribs { 4, 8,32, 12,24, 13,8, 7, 0... } (colour 32, depth 24, stencil 8); then one attribute at a time. Run after
+// the EAGLContext tries, which made eagl_init initialise the library (gliInitializeLibrary, display mask 0x40000000).
+static void probe_pixel_formats(void) {
+  say(@"== 5. pixel formats (GLEngine)");
+  void *h = dlopen("/System/Library/Frameworks/OpenGLES.framework/GLEngine.bundle/GLEngine", RTLD_NOW);
+  int (*choose)(void **, const uint32_t *) = h ? (int (*)(void **, const uint32_t *))dlsym(h, "gliChoosePixelFormat") : NULL;
+  int (*query)(uint32_t, void **, int *) = h ? (int (*)(uint32_t, void **, int *))dlsym(h, "gliQueryRendererInfo") : NULL;
+  if (query) {
+    const uint32_t masks[3] = { 0x40000000u, 0x80000000u, 0xffffffffu };
+    for (int m = 0; m < 3; m++) {
+      uint32_t mask = masks[m];
+      void *ri = NULL; int n = -1;
+      int r = query(mask, &ri, &n);
+      say(@"gliQueryRendererInfo(0x%08x): returned %d, renderers %d", mask, r, n);
+    }
+  }
+  if (!choose) { say(@"gliChoosePixelFormat: not found"); return; }
+  struct { const char *name; uint32_t a[12]; } tries[] = {
+    { "eagl_init's own", { 4, 8, 32, 12, 24, 13, 8, 7, 0 } },
+    { "none", { 0 } },
+    { "flag 4 only", { 4, 0 } },
+    { "colour 32", { 8, 32, 0 } },
+    { "depth 24", { 12, 24, 0 } },
+    { "stencil 8", { 13, 8, 0 } },
+    { "flag 7 only", { 7, 0 } },
+    { "colour + depth", { 8, 32, 12, 24, 0 } },
+    { "depth + stencil", { 12, 24, 13, 8, 0 } },
+    { "depth 32 + stencil 8", { 12, 32, 13, 8, 0 } },
+  };
+  for (unsigned i = 0; i < sizeof tries / sizeof tries[0]; i++) {
+    void *pf = NULL;
+    int r = choose(&pf, tries[i].a);
+    say(@"choose(%s): returned %d, pixel format %p", tries[i].name, r, pf);
+  }
+}
+
 @interface ProbeVC : UIViewController
 @end
 @implementation ProbeVC
@@ -202,6 +242,7 @@ static void probe_eagl(void) {
   probe_renderer_path();
   probe_gli();
   probe_eagl();
+  probe_pixel_formats();
   fflush(stderr);
   if (f && saved >= 0) { dup2(saved, STDERR_FILENO); close(saved); }
   NSString *errs = [NSString stringWithContentsOfFile:errPath encoding:NSUTF8StringEncoding error:nil];
