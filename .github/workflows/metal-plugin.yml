@@ -66,11 +66,44 @@ jobs:
         run: |
           scripts/setup/get-references.sh NativeMetal NativeAdreno NativeMobileDisplay AdrenoPM4 metal2vulkan mesa-droidvm
           kernel/fetch.sh Droid-VM-UniXNU
+      # The iOS 27 stubs (out/ios27-tbd) are derived from Apple's binaries, and the repository is public: they are cached
+      # only encrypted with METAL_ARTIFACT_KEY, as the artifact is. A hit skips SystemOS's download and the stubs
+      # (about 30 of a helpers-only run's 33 minutes); the key changes with the profile or the scripts that make them.
+      - name: The iOS 27 stubs, encrypted, from the cache
+        id: tbdcache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tbdcache/ios27-tbd.tar.zst.enc
+          key: ios27-tbd-v1-${{ hashFiles('profiles/ios-27.0.1-iPhone18,2.toml', 'scripts/ios/make-tbds.py', 'scripts/setup/ios-toolchain.sh') }}
+      - name: The cached stubs, decrypted
+        if: steps.tbdcache.outputs.cache-hit == 'true'
+        env:
+          KEY: ${{ secrets.METAL_ARTIFACT_KEY }}
+        run: |
+          mkdir -p out
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:KEY -in tbdcache/ios27-tbd.tar.zst.enc | zstd -d -q | tar -C out -xf -
+          echo "stubs from the cache: $(find out/ios27-tbd -type f | wc -l) files"
       - name: SystemOS from Apple (only that member), the iOS 27 stubs
+        if: steps.tbdcache.outputs.cache-hit != 'true'
+        env:
+          KEY: ${{ secrets.METAL_ARTIFACT_KEY }}
         run: |
           scripts/fetch/get-ipsw-cli.sh
           scripts/fetch/fetch.sh --only systemos "$P" 2>&1 | grep -v '%)'
           scripts/setup/ios-toolchain.sh --tbd --image inputs/24A446/043-70037-715.dmg
+          mkdir -p tbdcache
+          tar -C out -cf - ios27-tbd | zstd -19 -q -T0 \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:KEY -out tbdcache/ios27-tbd.tar.zst.enc
+          ls -l tbdcache
+      - name: The encrypted stubs into the cache
+        if: steps.tbdcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tbdcache/ios27-tbd.tar.zst.enc
+          key: ${{ steps.tbdcache.outputs.cache-primary-key }}
+      - name: The iOS toolchain
+        run: |
+          [ -x out/ipsw-cli/ipsw ] || scripts/fetch/get-ipsw-cli.sh
           scripts/setup/ios-toolchain.sh
       - name: Guest helpers (userland/helpers)
         run: |
@@ -118,4 +151,4 @@ jobs:
           if-no-files-found: error
       - name: Apple's files off the runner
         if: always()
-        run: rm -rf inputs out/ios27-tbd out/ios27-cache out/image ship
+        run: rm -rf inputs out/ios27-tbd out/ios27-cache out/image ship tbdcache
