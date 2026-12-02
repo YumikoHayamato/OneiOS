@@ -44,6 +44,52 @@ static void say(NSString *fmt, ...) {
   if (fd >= 0) { const char *u = [line stringByAppendingString:@"\n"].UTF8String; write(fd, u, strlen(u)); fsync(fd); }
 }
 
+// v6: the GL renderer's Metal calls that the plug-in lacks. NativeMetal answers a selector it does not implement with
+// zero (NBObject / the device: methodSignatureForSelector: + forwardInvocation: answerMissing), so a nil queue made
+// gldCreateContext fail: GLDContextRec::initWithShareGroup asks [device newCommandQueueWithDescriptor:] (isOpenGLQueue
+// YES, maxCommandBufferCount 8) and returns false on nil (10016). Here: each forwarded selector is logged once, and
+// the missing queue call is added to the device's class as newCommandQueue (what the plug-in must get).
+static NSMutableSet *gMissing;
+static void (*gOrigForward[4])(id, SEL, NSInvocation *);
+static Class gForwardClass[4];
+static int gForwardCount;
+static void log_forward(id self, SEL cmd, NSInvocation *inv) {
+  NSString *name = [NSString stringWithFormat:@"-[%@ %@]", NSStringFromClass(object_getClass(self)), NSStringFromSelector(inv.selector)];
+  @synchronized(gMissing) {
+    if (![gMissing containsObject:name]) { [gMissing addObject:name]; say(@"  missing in the plug-in: %@", name); }
+  }
+  for (Class c = object_getClass(self); c; c = class_getSuperclass(c))
+    for (int i = 0; i < gForwardCount; i++)
+      if (gForwardClass[i] == c) { gOrigForward[i](self, cmd, inv); return; }
+}
+static void hook_forward(NSString *className) {
+  Class c = NSClassFromString(className);
+  Method m = c ? class_getInstanceMethod(c, @selector(forwardInvocation:)) : NULL;
+  if (!m || gForwardCount == 4) { say(@"%@: no forwardInvocation: to watch", className); return; }
+  // only the class's own method (not one it inherits): class_replaceMethod on the class itself
+  IMP old = class_replaceMethod(c, @selector(forwardInvocation:), (IMP)log_forward, method_getTypeEncoding(m));
+  if (!old) old = method_getImplementation(m);
+  gForwardClass[gForwardCount] = c; gOrigForward[gForwardCount++] = (void (*)(id, SEL, NSInvocation *))old;
+  say(@"%@: missing selectors are logged", className);
+}
+static id queue_with_descriptor(id self, SEL cmd, id desc) {
+  (void)cmd; (void)desc;
+  return ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("newCommandQueue"));
+}
+static void patch_plugin(void) {
+  say(@"== 0. the plug-in, patched here (v6)");
+  gMissing = [NSMutableSet set];
+  id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+  NSString *devClass = dev ? NSStringFromClass([(id)dev class]) : @"NativeBridgeMetalDevice";
+  hook_forward(devClass);
+  hook_forward(@"NBObject");
+  Class dc = NSClassFromString(devClass);
+  SEL q = sel_registerName("newCommandQueueWithDescriptor:");
+  BOOL had = dc && class_getInstanceMethod(dc, q) != NULL;
+  BOOL added = dc && !had && class_addMethod(dc, q, (IMP)queue_with_descriptor, "@@:@");
+  say(@"%@ newCommandQueueWithDescriptor: %@", devClass, had ? @"there already" : added ? @"added (newCommandQueue)" : @"could not be added");
+}
+
 static void probe_iokit(void) {
   say(@"== 1. IOKit");
   for (NSString *name in @[ @"IOAcceleratorES", @"IOAcceleratorESLegacy", @"IOGPU", @"AGXAccelerator" ]) {
@@ -243,6 +289,7 @@ static void probe_pixel_formats(void) {
   NSString *errPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"glprobe-stderr.txt"];
   int saved = dup(STDERR_FILENO);
   FILE *f = freopen(errPath.fileSystemRepresentation, "w", stderr);
+  patch_plugin();
   probe_iokit();
   probe_dlopen();
   probe_metal();
