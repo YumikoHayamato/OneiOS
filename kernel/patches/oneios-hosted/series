@@ -328,3 +328,8 @@
 # 30.1 s ... err=-3905") although the link was up, so it never saved the network or its password: the next session knew
 # 0 networks and the owner typed the password again. The #if also takes XNU_ONEIOS_NATIVE. README.md, "0083".
 0085-native-wifi-association-event.patch
+# native-psci-restart-off (0086, 2026-12-02): a restart from iOS starts iOS again and a power off waits for the power
+# key (vm-boot). The platform driver resets a real phone through its own registers, which the VM does not have: the
+# restart of 2026-12-01 left a black screen and the session running. PEHaltRestartInternal now asks the VM's PSCI (hvc)
+# for SYSTEM_RESET / SYSTEM_OFF first; a panic's restart only with oneios-panic-reset=1.
+0086-native-psci-restart-off.patch

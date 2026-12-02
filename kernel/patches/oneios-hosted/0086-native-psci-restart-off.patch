@@ -1,0 +1,111 @@
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -1049,6 +1049,44 @@
+ #endif // defined(__arm64__)
+ }
+ 
++#if defined(XNU_ONEIOS_NATIVE) && XNU_ONEIOS_NATIVE
++/*
++ * OneiOS native (0086): a real restart and power off. In the VM nothing answers the iPhone's own way (the platform
++ * driver writes the PMGR / watchdog registers of a real phone): on 2026-12-01 a restart from Settings left the screen
++ * black and the session running. The VM's PSCI is the hypervisor's (the loader's /psci, method "hvc": the conduit the
++ * secondary CPUs start by): SYSTEM_RESET ends the VM with a reset (crosvm exits 32, vm-boot starts it again) and
++ * SYSTEM_OFF with an off (vm-boot waits for the power key). Neither returns when the hypervisor takes it.
++ * A panic's restart goes the same way only with oneios-panic-reset=1 (default off: the panic stays on the console,
++ * the session as before).
++ */
++#define ONEIOS_PSCI_SYSTEM_OFF   0x84000008u
++#define ONEIOS_PSCI_SYSTEM_RESET 0x84000009u
++static void
++oneios_native_psci(uint32_t function, const char *what)
++{
++	IOLog("oneios-native: %s through PSCI (0x%08x)\n", what, function);
++	IOSleep(200);   /* the line reaches the console before the VM ends */
++	register uint64_t x0 __asm__("x0") = function;
++	__asm__ volatile ("hvc #0" : "+r"(x0) : : "x1", "x2", "x3", "memory");
++	IOLog("oneios-native: PSCI %s returned 0x%llx\n", what, x0);
++}
++
++static void
++oneios_native_halt_restart(unsigned int type)
++{
++	if (type == kPERestartCPU) {
++		oneios_native_psci(ONEIOS_PSCI_SYSTEM_RESET, "restart");
++	} else if (type == kPEHaltCPU || type == kPEUPSDelayHaltCPU) {
++		oneios_native_psci(ONEIOS_PSCI_SYSTEM_OFF, "power off");
++	} else if (type == kPEPanicRestartCPU) {
++		uint32_t reset = 0;
++		if (PE_parse_boot_argn("oneios-panic-reset", &reset, sizeof(reset)) && reset) {
++			oneios_native_psci(ONEIOS_PSCI_SYSTEM_RESET, "restart after a panic");
++		}
++	}
++}
++#endif
++
+ int
+ PEHaltRestartInternal(unsigned int type, uint32_t details)
+ {
+@@ -1060,6 +1098,16 @@
+ 	uint32_t          timeout = kShutdownTimeout;
+ 	static boolean_t  panic_begin_called = FALSE;
+ 
++#if defined(XNU_ONEIOS_NATIVE) && XNU_ONEIOS_NATIVE
++	/*
++	 * 0086: the VM ends here, before IOKit's shutdown notifications: by now reboot_kernel has synced the disks and
++	 * unmounted Data, and one of the notified drivers never answered in the VM ("Halt/Restart Timed Out", 2026-12-02,
++	 * after the system had come down cleanly). Returns only when PSCI did not end the VM: then as before.
++	 */
++	if (type == kPEHaltCPU || type == kPERestartCPU || type == kPEUPSDelayHaltCPU) {
++		oneios_native_halt_restart(type);
++	}
++#endif
+ 	if (type == kPEHaltCPU || type == kPERestartCPU || type == kPEUPSDelayHaltCPU) {
+ 		/* If we're in the panic path, the locks and memory allocations required below
+ 		 *  could fail. So just try to reboot instead of risking a nested panic.
+@@ -1160,6 +1208,9 @@
+ 	}
+ 
+ skip_to_haltRestart:
++#if defined(XNU_ONEIOS_NATIVE) && XNU_ONEIOS_NATIVE
++	oneios_native_halt_restart(type);   /* returns only when PSCI did not end the VM: then the platform's way, as before */
++#endif
+ 	if (gIOPlatform) {
+ 		// note that this will not necessarily halt or restart the system...
+ 		// Implementors of this function will check the type and take action accordingly
+diff --git a/bsd/kern/kern_shutdown.c b/bsd/kern/kern_shutdown.c
+--- a/bsd/kern/kern_shutdown.c
++++ b/bsd/kern/kern_shutdown.c
+@@ -70,6 +70,9 @@
+ #include <IOKit/IOMessage.h>
+ 
+ #include <sys/kdebug.h>
++#if defined(XNU_ONEIOS_NATIVE) && XNU_ONEIOS_NATIVE
++#include <pexpert/pexpert.h>   /* PE_parse_boot_argn (0086) */
++#endif
+ 
+ uint32_t system_inshutdown = 0;
+ uint32_t final_shutdown_stage = 0;
+@@ -297,9 +300,22 @@
+ 		if (!(howto & RB_PANIC) || !kdp_has_polled_corefile())
+ #endif /* DEVELOPMENT || DEBUG */
+ 		{
++#if defined(XNU_ONEIOS_NATIVE) && XNU_ONEIOS_NATIVE
++			/*
++			 * OneiOS native (0086): the second pass is what the first left, the sealed system volumes and /dev, all
++			 * read only here. Its unmount of / panicked the VM at every power off and restart ("vnode_rele_ext: vp ...
++			 * usecount -ve : -1", 2026-12-02, after Data had been unmounted cleanly): left mounted, nothing is lost.
++			 * oneios-unmount-system=1 runs it as before.
++			 */
++			uint32_t oneios_unmount_system = 0;
++			(void) PE_parse_boot_argn("oneios-unmount-system", &oneios_unmount_system, sizeof(oneios_unmount_system));
++			if (oneios_unmount_system)
++#endif
++			{
+ 			startTime = mach_absolute_time();
+ 			vfs_unmountall(FALSE);
+ 			halt_log_enter("vfs_unmountall", 0, mach_absolute_time() - startTime);
++			}
+ 		}
+ 
+ 
