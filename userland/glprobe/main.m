@@ -1,3 +1,4 @@
+#include <fcntl.h>
 // GL Probe: why OpenGL ES gets no context in the OneiOS guest (Delta: EAGLContext(api:) = nil, 2026-12-01).
 // Each step of the path iOS takes is tried on its own and its result shown on screen and logged ("GLPROBE: ..."):
 //   1. the IOKit accelerator OpenGLES looks for (IOAcceleratorES) and its IOGLESBundleName (the kernel publishes
@@ -37,6 +38,10 @@ static void say(NSString *fmt, ...) {
   va_end(ap);
   [gReport appendFormat:@"%@\n", line];
   NSLog(@"GLPROBE: %@", line);
+  // v5: each line on disk as soon as it is made, so a crash still leaves how far the probe got
+  static int fd = -2;
+  if (fd == -2) fd = open("/private/var/mobile/Library/Logs/glprobe.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (fd >= 0) { const char *u = [line stringByAppendingString:@"\n"].UTF8String; write(fd, u, strlen(u)); fsync(fd); }
 }
 
 static void probe_iokit(void) {
@@ -126,6 +131,22 @@ static void probe_renderer_path(void) {
 //   sharegroup = [EAGLSharegroup alloc] init: its _private holds { ?, int kind @+8 (1: the GL engine), pixel format @+0x10,
 //   shared state @+0x18 }; then gli_plugin+0x30 = GLEngine's gliCreateContextWithShared(&ctx, pixel format, shared state,
 //   &buf[0x28], &buf[0x2088], mode) with buf = calloc(0x40e8) and mode 0x10 / 0x20 / 0x40 for ES 1 / 2 / 3.
+// v5: gliQueryRendererInfo(&info, display mask) (GLEngine 0x...3aa8: x0 the out pointer, w1 the mask tested against each
+// renderer's +0x14): a list of 0x88-byte entries linked by +0; 0 with info NULL when no renderer has the mask.
+static void query_renderers(void *h, uint32_t mask) {
+  int (*query)(void **, uint32_t) = (int (*)(void **, uint32_t))dlsym(h, "gliQueryRendererInfo");
+  if (!query) { say(@"gliQueryRendererInfo: not found"); return; }
+  void *ri = NULL;
+  int r = query(&ri, mask);
+  int n = 0;
+  for (uint32_t *e = ri; e && n < 8; e = *(uint32_t **)e, n++) {
+    NSMutableString *w = [NSMutableString string];
+    for (int k = 2; k < 34; k++) [w appendFormat:@" %x", e[k]];
+    say(@"  renderer %d:%@", n, w);
+  }
+  say(@"gliQueryRendererInfo(0x%08x): returned %d, %d renderer(s)", mask, r, n);
+}
+
 static void probe_gli(void) {
   say(@"== 4b. the GL engine's context call");
   Class sgc = NSClassFromString(@"EAGLSharegroup");
@@ -150,12 +171,7 @@ static void probe_gli(void) {
         r == 10015 ? @" (bad code module)" : r == 10002 ? @" (bad pixel format)" : r == 10003 ? @" (bad renderer info)" : r == 10016 ? @" (bad alloc)" : r == 10008 ? @" (bad value)" : @"");
     // the buffer is left: a made context points into it
   }
-  int (*query)(uint32_t, void **, int *) = (int (*)(uint32_t, void **, int *))dlsym(h, "gliQueryRendererInfo");
-  if (query) {
-    void *ri = NULL; int n = -1;
-    int r = query(0xffffffffu, &ri, &n);
-    say(@"gliQueryRendererInfo(all displays): returned %d, renderers %d, info %p", r, n, ri);
-  }
+  query_renderers(h, 0xffffffffu);
 }
 
 static void probe_eagl(void) {
@@ -189,16 +205,7 @@ static void probe_pixel_formats(void) {
   say(@"== 5. pixel formats (GLEngine)");
   void *h = dlopen("/System/Library/Frameworks/OpenGLES.framework/GLEngine.bundle/GLEngine", RTLD_NOW);
   int (*choose)(void **, const uint32_t *) = h ? (int (*)(void **, const uint32_t *))dlsym(h, "gliChoosePixelFormat") : NULL;
-  int (*query)(uint32_t, void **, int *) = h ? (int (*)(uint32_t, void **, int *))dlsym(h, "gliQueryRendererInfo") : NULL;
-  if (query) {
-    const uint32_t masks[3] = { 0x40000000u, 0x80000000u, 0xffffffffu };
-    for (int m = 0; m < 3; m++) {
-      uint32_t mask = masks[m];
-      void *ri = NULL; int n = -1;
-      int r = query(mask, &ri, &n);
-      say(@"gliQueryRendererInfo(0x%08x): returned %d, renderers %d", mask, r, n);
-    }
-  }
+  if (h) { query_renderers(h, 0x40000000u); query_renderers(h, 0x80000000u); query_renderers(h, 0xffffffffu); }
   if (!choose) { say(@"gliChoosePixelFormat: not found"); return; }
   struct { const char *name; uint32_t a[12]; } tries[] = {
     { "eagl_init's own", { 4, 8, 32, 12, 24, 13, 8, 7, 0 } },
