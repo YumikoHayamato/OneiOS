@@ -26,6 +26,7 @@ python3 -I userland/tweak daemons                                           # th
 python3 -I userland/tweak cdhash FILE...                                    # CDHash of signed Mach-O files
 python3 -I userland/tweak boot-check --data DATA_VOLUME [--root OS_TREE]    # after a boot: section 10
 python3 -I userland/tests/test_roottweak.py && python3 -I userland/tests/test_helpers.py
+sh userland/tests/oslog-host.sh                                             # oneios-oslog's filter and file (cc)
 ```
 
 (`userland/tweak` is the package's command; `python3 -I -m roottweak` does not find the package, because `-I`
@@ -305,6 +306,7 @@ scale (3.27 would give 440 points) is not something UIKit has. So 3 stays the de
 | `oneios-mg` | Asks MobileGestalt and compares with `identity.expect` (ProductType iPhone18,2, DeviceClass iPhone, main-screen 1440x3120 at the image's scale, subtype 2868) |
 | `oneios-thermal` | Service `thermal`: copies the kernel's `OneiOSThermal` `ThermalPressureLevel` (the phone's thermal pressure, `drivers/thermal`) into the notify state `com.apple.system.thermalpressurelevel` every 5 s, and sets it again when thermalmonitord (which has no sensors here) changed it. `ONEIOS-GUEST thermal level=N name=... step=... case=... soc=...` on the console |
 | `oneios-seed` | First start: unpacks `data.seed` (pax tar) into the new Data volume as root, with owners, modes, links and extended attributes; marks it with the seed's SHA-256; refuses `..`, absolute paths, links out of the volume, devices and hard links |
+| `oneios-oslog` | Service `oslog` (from the addon for now: `appinst-test/mk3-syslog.py`): iOS's unified log, live (diagnosticd's stream, entitlement `com.apple.private.logging.stream`), filtered by `oslog.conf` (`/private/var/ngpu/etc/oslog.conf`) into `/private/var/oneios/log/syslog.log`, rotated at 20 MB: every process's errors and faults, launchd, runningboardd, amfid, FrontBoard, dyld, and every line naming an app Yumi Installer installed (those also on the console as `oslog: ...`). Status in `log/oslog.log`, `ONEIOS-OSLOG` lines on the console. `helpers/README.md`, "The live log" |
 
 Built by `helpers/build.sh` for `arm64e-apple-ios27.0` with the toolchain of `scripts/ios` (`docs/building.md`
 section 9: Xcode's on macOS, the cross toolchain on Linux), linked against the guest's iOS 27 stubs and signed by
