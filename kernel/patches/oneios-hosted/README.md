@@ -1531,6 +1531,46 @@ or the kernel base's touches that file). Not compiled, not booted. On the phone 
 `oneios-dyld-flags: commpage dyld flags 0x200008` (or `0x200000`), `oneios-dyld-flags: launchd set kern.dyld_flags 0x...`
 with bit 0x200000 and no `, 0x200000 added again`, and no `triggered unnest of range ... of DYLD shared region` line.
 
+## 0096-native-wired-owners-pressure-order.patch (agent/memory, 2026-12-03)
+
+akshaynexus/OneiOS hosted `0097-wired-owners-pressure-order.patch` (MIT; read in its clone,
+`/mnt/giochi/Linux/oneios/survey-src/akshaynexus-OneiOS`), for the native kernel too: its `#if XNU_HOSTED` blocks take
+`XNU_ONEIOS_NATIVE`, and its call from the hosted free-page thread (`hosted_fr_log`, which the native kernel does not
+run) is left out: `gpu/OneiOSAdreno.cpp`'s report thread calls `hosted_wired_report` (weak) every `oneios-gpu-report`
+seconds, and the report keeps its own period, `oneios-wired-log` seconds (30 in the native kernel, 60 hosted; 0: never).
+
+Why: run-v17 (2026-12-03, 5632 MiB) ended with `JetsamEvent ... wired 1236943` pages (4.7 GiB) and backboardd killed for
+`vm-pageshortage`; no line said whose the wired pages were. The GPU archive's own lines put 3.7 GiB in GPU blobs at the
+kill (`oneios-gpu-memory: ... own 5024 (3231 MiB), wired 1352 (482 MiB)`), 3.0 GiB of it backboardd's.
+
+Lines (as upstream's; `vm_page_diagnose`, what zprint reads, plus the GPU archive's counters):
+- `oneios-wired: W MiB: kernelcache K, boot B (stolen S, booter T), zones Z of a M MiB map; compressor C apart; GPU blobs:
+  own O, imported I (counted with their owners too)`
+- `oneios-wired: owners (MiB): IOKIT 3700, ZONE 180, kext ..., kernel 0x..., rest R, unnamed U`: the sites that add to the
+  wired count, largest first. This kernel's drivers are kernel code: the GPU blob pages `prepare()` wires are under IOKIT.
+- `oneios-wired: zones in use (MiB): ...`
+- `oneios-pressure-notes: level L (memorystatus_level P%, available A MiB; warning below W, normal above N, critical below C
+  MiB); big first at 512 MiB` and `oneios-pressure-notes: 30 s: rises +r, falls +f; notes +n (...; big first b); longest round
+  T ms; last: NAME[PID] W 1214M 31 s, ...`
+
+The fix: `oneios-pressure-big=MB` (512 by default; 0 is XNU's order). At a pressure rise XNU notifies one process at a
+time, 250 ms apart, the least important first; backboardd (and WebKit's GPU process), which hold nearly all the memory
+iOS can give back here (every GPU blob is wired guest RAM), came last, after jetsam. With it a process whose footprint
+is at least MB MiB is notified first, the largest first; Apple's privileged listeners still go before it; each process
+is notified once per level, as before. The Metal plug-in gives back what it keeps when it hears of the pressure
+(`NativeBridgeMetalFrontend.mm` `watchImportPressure`: held surface imports, kept and spare blocks, and with
+`userland/metal/patches/metal2vulkan/0007` its parked objects).
+
+Numbers: agent/memory made it as 0093 on the installer's kernel; here it is 0096, re-made on the take22-25 tree (after
+0087's `oneios-pressure:` level line, which is why this patch's lines are `oneios-pressure-notes:`). Checked: the whole
+series applies in order on the base tree (`git apply`, one patch at a time); built into the consolidated kernel of
+2026-12-04 (the Linux PC). Not booted. Upstream ran 0097 hosted on the S24 Ultra (its lines in their sessions); `oneios-pressure-big` is
+new to the VM. Risks: a process past 512 MiB is woken first at every rise (it may trim more often); the report takes
+`vm_page_diagnose`'s locks every 30 s (as zprint does).
+
+Off: `oneios-wired-log=0` (no `oneios-wired:` and no `oneios-pressure-notes:` line) and `oneios-pressure-big=0` (XNU's
+order). The `oneios-gpu-large:` line has no switch of its own: it goes with the GPU archive's memory report.
+
 ## One series (2026-12-03): the take22-25 kernel and the installer's kernel joined
 
 Two lineages left `0d69b4e` (2026-11-25) and both used the numbers 0083-0086:

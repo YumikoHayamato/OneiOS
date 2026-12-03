@@ -393,3 +393,11 @@
 # first; the second unmount pass (the sealed system volumes) is skipped, its unmount of / panicked at every power off
 # (oneios-unmount-system=1 runs it); a panic's restart only with oneios-panic-reset=1. Phone, 2026-12-02: both work.
 0095-native-psci-restart-off.patch
+# native-wired-owners-pressure-order (0096; agent/memory's 0093, 2026-12-03): akshaynexus/OneiOS hosted 0097 (MIT) for the native kernel too. run-v17 died of
+# "wired 1,236,943 pages" (4.7 of 5.6 GiB) with no line naming the owner. Lines: `oneios-wired:` (XNU's own accounting by
+# site and zone, vm_page_diagnose, with the GPU blob totals) and `oneios-pressure-notes:` (level, thresholds, rises, who was
+# notified), every oneios-wired-log seconds (30 in the native kernel: called by the GPU archive's report thread). And a
+# fix: oneios-pressure-big=512 (MiB; 0 = XNU's order) notifies the processes of that footprint or more first, the largest
+# first, at a pressure rise: backboardd's Metal plug-in gives back what it keeps only when it hears of the pressure, and
+# XNU's order (least important first, 250 ms apart) reached it after jetsam. README.md, "0096".
+0096-native-wired-owners-pressure-order.patch

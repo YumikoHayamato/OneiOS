@@ -848,6 +848,24 @@ oneios-gpu-ages: backboardd <16K 600, <64K 300, <256K 200, <1M 92; age <10 s 120
   minutes is GPU work that never finishes (a fence lost). A burst that the next quiet 10 s returns ("gone" catching up with
   "made", the counts falling) is a busy UI, not a leak.
 
+**Large blobs and the wired pages' owners** (agent/memory, 2026-12-03). run-v17 (native, 5632 MiB) ended with jetsam's
+`wired 1236943` pages (4.7 GiB) and backboardd killed for `vm-pageshortage`; just before, `oneios-gpu-memory` said `own 5024
+(3231 MiB), wired 1352 (482 MiB)`, backboardd 3038+468 MiB, and its `64+` count went 11, 21, 33, 43 in 40 s of Safari video.
+A third line per client now splits that column (`gpu/OneiOSAdreno.cpp` `blobs::print`, printed with the two above when the
+client has any):
+
+```
+oneios-gpu-large: backboardd 64 MiB blocks 43 (mappable 2; age <10 s 12, <1 min 31, older 0), dedicated 2 (90 MiB, largest 66)
+```
+
+A blob of exactly 64 MiB is one of metal2vulkan's pooled blocks (`memory.rs` `BLOCK_BYTES`): resources up to half a block
+live in it (a video frame's YCbCr texture with its converted image and staging copy, about 19 MiB at 1080p in the 624bab3
+runtime), and it stays while one does. Any other own blob of 32 MiB or more is a dedicated allocation. "mappable" blocks
+(`USE_MAPPABLE`) are host-visible pools (Shared buffers, staging, the upload arena), the rest device-local ones (Private
+textures and buffers). With kernel 0096 the same report thread prints `oneios-wired:` (who holds the VM's wired pages, by
+XNU's own accounting: the GPU's prepared pages are under IOKIT) and `oneios-pressure-notes:` (the level, its thresholds, and who
+was told), every `oneios-wired-log` seconds (30): `kernel/patches/oneios-hosted/README.md`, "0096".
+
 The host's side, in xnuhost's log every 10 s while it changes (`virtio_gpu.c` `blob_note`): `gpu: 10 s: host blobs N (M
 MiB), made +A unref'd +B`. N against the guest's `oneios-gpu-memory` live count says whether the host keeps blobs the guest
 let go (N larger by more than the display's few 2D surfaces: a host leak); equal, the holding is the guest's.

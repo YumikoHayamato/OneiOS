@@ -254,6 +254,10 @@ struct NativeAdrenoAskerRecord { char name[20]; uint32_t reads; };
 extern NativeAdrenoAskerRecord native_adreno_metal_askers[12];
 // 0039 (IOUserClient.cpp): prints the plug-in's text rows that have been quiet this long.
 void hosted_gpu_text_flush(uint64_t quiet_ns) __attribute__((weak));
+// 0096 (vm_resident.c, kern_memorystatus_notify.c; upstream OneiOS 0097): who holds the wired pages and the memory pressure
+// (oneios-wired:, oneios-pressure-notes: lines), at most every oneios-wired-log seconds (30 natively; it keeps its own period).
+// Weak, so a kernel without 0096 links.
+void hosted_wired_report(void) __attribute__((weak));
 }
 // Which processes use the CPU, the same interval: the client that keeps a still screen redrawing (SpringBoard committing,
 // or only backboardd running an animation of its own), and the heat. The busiest eight, as a percentage of one CPU:
@@ -977,10 +981,22 @@ extern "C" void oneios_gpu_blob_gone(uint32_t id)
     IOSimpleLockUnlock(lock);
 }
 namespace blobs {
+// The large blobs of a client (run-v17, 2026-12-03): backboardd's "64+" count went 11 -> 21 -> 33 -> 43 in 40 s while
+// Safari played video, its own blobs 1011 -> 3038 MiB, the VM's wired pages 4.7 GiB of 5.6, and jetsam killed it. A
+// blob of exactly 64 MiB is one of metal2vulkan's pooled blocks (memory.rs BLOCK_BYTES; NativeMetal bridge 0013 starts a
+// pool at 4 MiB and doubles it up to 64): pooled resources live in it, and a block outlives them while one is left or the
+// pool keeps it empty. Any other own blob of 32 MiB or more is a dedicated allocation (a resource over half a block, a
+// heap) or a pool's 32 MiB step. The 64 MiB is the runtime's own BLOCK_BYTES: with another block size (METAL2VULKAN_BLOCK_MIB,
+// a per-process policy) every block shows as dedicated here. "mappable" ones (USE_MAPPABLE) are host-visible pools (Shared buffers, staging, the upload arena), the rest
+// device-local ones (Private textures and buffers). With their ages that says which pool grows and whether it gives back.
+//   oneios-gpu-large: backboardd 64 MiB blocks 43 (mappable 2; age <10 s 12, <1 min 31, older 0), dedicated 2 (90 MiB, largest 66)
+enum : uint64_t { PooledBlockBytes = uint64_t(64) << 20, LargeBytes = uint64_t(32) << 20 };
 struct Census {
     uint32_t task, kernel, mappable, iosurface, malloc, other, small[4], age[4], held;
     uint64_t taskBytes, kernelBytes, iosurfaceBytes, mallocBytes, otherBytes, heldBytes;
     uint32_t heldOldest;
+    uint32_t blocks, blocksMappable, blockAge[3], dedicated;   // own blobs of exactly 64 MiB, and others of 32 MiB or more
+    uint64_t dedicatedBytes, dedicatedLargest;
 };
 // The two lines of each client slot with blobs. `was` keeps made/gone at the last report.
 void print(uint64_t (&wasMade)[64], uint64_t (&wasGone)[64])
@@ -1007,6 +1023,17 @@ void print(uint64_t (&wasMade)[64], uint64_t (&wasGone)[64])
         if (e.bytes < (1u << 20)) c.small[e.bytes < (16u << 10) ? 0 : e.bytes < (64u << 10) ? 1 : e.bytes < (256u << 10) ? 2 : 3]++;
         const uint32_t age = now - e.born;
         c.age[age < 10 ? 0 : age < 60 ? 1 : age < 600 ? 2 : 3]++;
+        if (!(e.kind & (KindWired | KindHostVisible)) && e.bytes >= LargeBytes) {
+            if (e.bytes == PooledBlockBytes) {
+                c.blocks++;
+                if (e.kind & KindMappable) c.blocksMappable++;
+                c.blockAge[age < 10 ? 0 : age < 60 ? 1 : 2]++;
+            } else {
+                c.dedicated++;
+                c.dedicatedBytes += e.bytes;
+                if (e.bytes > c.dedicatedLargest) c.dedicatedLargest = e.bytes;
+            }
+        }
         if (e.closed) {
             c.held++; c.heldBytes += e.bytes;
             if (now - e.closed > c.heldOldest) c.heldOldest = now - e.closed;
@@ -1028,6 +1055,10 @@ void print(uint64_t (&wasMade)[64], uint64_t (&wasGone)[64])
         IOLog("oneios-gpu-ages: %.16s <16K %u, <64K %u, <256K %u, <1M %u; age <10 s %u, <1 min %u, <10 min %u, older %u; held closed %u "
               "(%llu MiB, oldest %u s)%s\n", m.name, c.small[0], c.small[1], c.small[2], c.small[3], c.age[0], c.age[1], c.age[2], c.age[3],
               c.held, c.heldBytes >> 20, c.heldOldest, lost ? "; table full: some blobs not counted" : "");
+        if (c.blocks || c.dedicated)
+            IOLog("oneios-gpu-large: %.16s 64 MiB blocks %u (mappable %u; age <10 s %u, <1 min %u, older %u), dedicated %u (%llu MiB, "
+                  "largest %llu)\n", m.name, c.blocks, c.blocksMappable, c.blockAge[0], c.blockAge[1], c.blockAge[2], c.dedicated,
+                  c.dedicatedBytes >> 20, c.dedicatedLargest >> 20);
     }
     memcpy(wasMade, madeNow, sizeof madeNow);
     memcpy(wasGone, goneNow, sizeof goneNow);
@@ -1684,6 +1715,9 @@ void report(void *, wait_result_t)
                   now[2] - was[2], cl[0] - closed[0], cl[1] - closed[1], cl[2], lv[2] + lv[3], lv[2], lv[0] >> 20, lv[3], lv[1] >> 20,
                   now[1] - was[1], now[0]);
         }
+        // Whose the VM's wired pages are, beside the GPU's own lines (0096): both kinds of blob are wired guest memory (own:
+        // this driver's pages, prepared while the blob lives; wired: the caller's pages it prepared).
+        if (hosted_wired_report) hosted_wired_report();
         if (memory) {
             // The clients holding GPU memory, own+wired MiB, in lines of at most ~200 bytes.
             char text[200];
