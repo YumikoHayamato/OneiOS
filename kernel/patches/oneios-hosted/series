@@ -359,3 +359,27 @@
 # on the phone by the platform sandbox (take23); the kernel mounts /private/var/oneios/appsview there itself, after the Data
 # mount, with a self-check (Settings and Weather still found, else unmounted). oneios-apps-view=0 turns it off.
 0091-own-apps-view.patch
+# ---- One series for both lineages (2026-12-03). The take22-25 kernel (0083-0091 above) and the installer's kernel
+# ("appinst", ci/appinst-intel) split at 0d69b4e and both numbered 0083-0086. The take numbers stay; the installer's three
+# patches follow here with new numbers, unchanged but for the numbers in their comments. README.md, "One series".
+#   installer 0083 (v2) -> 0093   installer 0084 ("0084b") -> 0094   installer 0086 -> 0095   (its 0085 is 0083 above)
+# arm64-nonplatform-thirdparty (0093; the installer's 0083, v2 of 2026-12-01): an ad-hoc signed arm64 (not arm64e) app of
+# the OWNER's trust cache module runs as a non-platform binary. The .ipa files one can download are arm64 only; a
+# trusted arm64 blob is marked platform, and a platform arm64 binary is refused at exec on this OS. In ubc_cs_blob_add,
+# after the MACF check, the platform bits of such a blob go when its CDHash is in the owner's module (the loader's last
+# module, whose UUID is its entries' SHA-256: kern_trustcache.c); Apple's modules are never touched (v1 demoted every
+# trusted arm64 blob and launchd panicked on Apple's STExtractionService). oneios-arm64-nonplatform=0: off.
+# Phone, 2026-12-01: "trust cache module 3 is the owner's", Feather runs, Wi-Fi and Safari with no panic.
+0093-arm64-nonplatform-thirdparty.patch
+# owner-trust-runtime-add (0094; the installer's 0084 as corrected on 2026-12-02, "0084b"): Yumi Installer's engine loads
+# an owner trust module while the guest runs (sysctl security.codesigning.trustcaches.oneios_owner_add: root, platform,
+# signing identifier com.oneios.yumi-installerd, its own CDHash in an owner module), so an installed app is trusted with
+# no restart. The module goes in as a legacy trust cache, into the mutable runtime (as an engineering one it was written
+# into the read-only runtime: a panic). oneios-owner-trust-add=0: off. Phone, 2026-12-02: install, list, uninstall.
+0094-owner-trust-runtime-add.patch
+# native-psci-restart-off (0095; the installer's 0086, 2026-12-02): a restart from iOS starts iOS again and a power off
+# waits for the power key (vm-boot of take25-restart, 0000975). The platform driver resets a real phone through its own
+# registers, which the VM does not have: PEHaltRestartInternal asks the VM's PSCI (hvc) for SYSTEM_RESET / SYSTEM_OFF
+# first; the second unmount pass (the sealed system volumes) is skipped, its unmount of / panicked at every power off
+# (oneios-unmount-system=1 runs it); a panic's restart only with oneios-panic-reset=1. Phone, 2026-12-02: both work.
+0095-native-psci-restart-off.patch

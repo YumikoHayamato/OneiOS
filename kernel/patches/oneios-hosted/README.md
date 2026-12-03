@@ -1495,3 +1495,52 @@ phone by the platform sandbox (take23: errno 1, a `file-mount` violation), so th
 before 0036/0037's look at the LaunchServices store. Stage 5: Settings and Weather are still found through it; a view that
 hides one is unmounted at once. `oneios-apps-view=0` turns it off. Serial: `oneios-apps-view: ... stage N, status N`.
 Built into take24's kernel (`git apply` after 0090); not run on the phone.
+
+## One series (2026-12-03): the take22-25 kernel and the installer's kernel joined
+
+Two lineages left `0d69b4e` (2026-11-25) and both used the numbers 0083-0086:
+
+- **take22-25** (`take25-restart`; the kernel of the take22, take24 and take25 sessions): 0083 Wi-Fi association event, 0084 memory
+  report, 0085 granule probe, 0086 prune-jobs, 0087 pressure level, 0088 GPU role client, 0089 display trim layers,
+  0090 addon services, 0091 own apps view, and the take19-22 work in the archives (audio's zero step and microphone,
+  `codec/`, the GPU's stages and watch lines, the display's pace and vsync lock, the disks' report).
+- **the installer's** (`ci/appinst-intel`, the kernel of the Yumi Installer sessions, `kernel.kc-native-0083v2`,
+  `-0084b`, `-0086`): 0083 arm64 non-platform, 0084 owner trust at run time, 0085 Wi-Fi association event (the take
+  0083, renumbered there), 0086 PSCI restart and power off, with a copy of 0090 without its boot argument and 0091.
+  It never had take19-22's work: its kernel lacked the zero step (volume 0 audible), the microphone's self-test, the
+  codec archive, and every line of 0084-0089.
+
+This series is the take one with the installer's three patches after it, then the patches of 2026-12-03. A number
+names one patch only; the take numbers and 0090-0092 are as they were.
+
+| Now | Patch | Before | Run on the phone |
+|---|---|---|---|
+| 0083 | native-wifi-association-event | take 0083; installer 0085 | take22, take24, take25 (2026-11-28); the installer's sessions |
+| 0084 | native-memory-report | take 0084 | take22, take24, take25 |
+| 0085 | native-granule-probe | take 0085 | take22, take24, take25 |
+| 0086 | prune-jobs | take 0086 | in those kernels; its argument was never given |
+| 0087 | native-pressure-level | take 0087 | take22, take24, take25 |
+| 0088 | native-gpu-role-client | take 0088 | in those kernels; its argument was never given |
+| 0089 | native-display-trim-layers | take 0089 | its line in take22, take24, take25; the change's argument was never given |
+| 0090 | addon-oneios-services (with `oneios-addon-services=1`) | take 0090; the installer's copy took no argument | take22, take24, take25 |
+| 0091 | own-apps-view | take 0091 = installer 0091 | take24, take25; the installer's sessions |
+| 0092 | native-dyld-rw-data-const | agent/survey 0092 | no |
+| 0093 | arm64-nonplatform-thirdparty | installer 0083 (v2) | 2026-12-01 to 12-03 |
+| 0094 | owner-trust-runtime-add | installer 0084 ("0084b") | 2026-12-02, 12-03 |
+| 0095 | native-psci-restart-off | installer 0086 | 2026-12-02, 12-03 |
+| 0096 | native-wired-owners-pressure-order | agent/memory 0093 | no |
+| 0097 | native-loop-jobs-off | agent/memory 0094 | no |
+
+(The takes before take22 ran earlier states of 0083-0089; which, their own notes say. Checked here: the consoles of
+take22, take24 and take25, and run-v18's of 2026-12-03 for the installer's kernel.)
+
+What follows from the join, for a set made of this kernel:
+
+- **0090 needs its argument.** The installer's copy of 0090 routed the addon's `oneios/services.d` and `oneios/enabled`
+  entries always; the take one (kept) does it with `oneios-addon-services=1` only. Yumi Installer's engine and the apps'
+  registrar are such services: an Image without the argument installs the apps and starts neither.
+- **0093-0095 are the installer's patches unchanged** but for the numbers in their comments (`git apply` on the tree as
+  0092 leaves it: no hunk moved by more than its offset). `vm-boot`'s restart handling (`take25-restart` 0000975) names
+  "kernel 0086" in its messages: that is 0095 here.
+- The names of the kernel copies kept outside the tree (`kernel.kc-native-0083v2`, `-0084b`, `-0086`) are the
+  installer's numbers.
