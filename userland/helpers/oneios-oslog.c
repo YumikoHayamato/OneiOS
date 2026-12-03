@@ -32,6 +32,7 @@
 //   sync_s=5            fsync OUT this often while lines come (the VM is killed at the end of a session)
 //   max_line=2000       longer messages are cut
 //   enable=0            no stream (the service stays, idle): to turn it off from the addon
+//   level_byte=N        read the level at candidate N (0..3, the status line names them) instead of the self-test's
 // The file is read again when it changes (checked every 10 s) and on SIGHUP. A file that is not this process's user's
 // (root's) or that others can write is ignored (the built-in rules are used), as oneios-init does with services.d.
 //
@@ -89,7 +90,7 @@ enum { KEY_TEXT, KEY_WORD, KEY_PROC };      // any-case substring; exact-case wh
 
 struct rules {
   int level;                   // a rank (rank_of): lines at this rank and above are kept; 6 = none
-  int info, debug, apps, scan, console, console_rate, sync_s, max_line, enable;
+  int info, debug, apps, scan, console, console_rate, sync_s, max_line, enable, level_byte;
   long max_bytes;
   char *proc[MAX_RULES], *sender[MAX_RULES], *subsystem[MAX_RULES], *match[MAX_RULES], *drop[MAX_RULES];
   int nproc, nsender, nsubsystem, nmatch, ndrop;
@@ -228,6 +229,10 @@ static int set_rule(struct rules *r, const char *key, const char *value) {
   else if (!strcmp(key, "apps")) r->apps = number != 0;
   else if (!strcmp(key, "scan")) r->scan = number != 0;
   else if (!strcmp(key, "enable")) r->enable = number != 0;
+  else if (!strcmp(key, "level_byte")) {
+    if (number < -1 || number > 3) return -1;
+    r->level_byte = number;
+  }
   else if (!strcmp(key, "console")) {
     if (!strcmp(value, "off")) r->console = CONSOLE_OFF;
     else if (!strcmp(value, "match")) r->console = CONSOLE_MATCH;
@@ -265,6 +270,7 @@ static void defaults(struct rules *r) {
   r->max_bytes = 20L * 1024 * 1024;
   r->sync_s = 5;
   r->max_line = 2000;
+  r->level_byte = -1;
 }
 
 static void parse_line(struct rules *r, char *line, const char *where, int number) {
@@ -702,8 +708,8 @@ static char *(*copy_formatted_message)(struct os_message *message);
 
 #define CANDIDATES 4
 static const char *candidate_names[CANDIDATES] = {
-  "the byte after the signpost fields (+168)", "the tracepoint id's type byte", "the entry type's low byte",
-  "the byte at +169"};
+  "0: the byte after the signpost fields (+168)", "1: the tracepoint id's type byte", "2: the entry type's low byte",
+  "3: the byte at +169"};
 static int level_source = -1;   // the candidate the self-test chose; -1: not known
 static int selftest_done, selftest_seen[2], selftest_value[2][CANDIDATES], selftest_sent;
 static time_t selftest_at;
@@ -750,7 +756,7 @@ static void selftest_entry(const struct os_entry *e, const char *text) {
   for (int c = 0; c < CANDIDATES && level_source < 0; c++)
     if (selftest_value[0][c] == LV_DEFAULT && selftest_value[1][c] == LV_ERROR) level_source = c;
   char values[200];
-  snprintf(values, sizeof values, "default/error read 0x%02x/0x%02x, 0x%02x/0x%02x, 0x%02x/0x%02x, 0x%02x/0x%02x",
+  snprintf(values, sizeof values, "default/error read at 0..3: 0x%02x/0x%02x, 0x%02x/0x%02x, 0x%02x/0x%02x, 0x%02x/0x%02x",
            selftest_value[0][0], selftest_value[1][0], selftest_value[0][1], selftest_value[1][1], selftest_value[0][2],
            selftest_value[1][2], selftest_value[0][3], selftest_value[1][3]);
   if (level_source >= 0) {
@@ -789,7 +795,8 @@ static bool on_entry(struct os_entry *e, int error, unsigned generation) {
     return true;
   }
   struct entry x = {0};
-  x.level = level_source >= 0 ? candidate(level_source, e) : LV_UNKNOWN;
+  int source = rules.level_byte >= 0 ? rules.level_byte : level_source;
+  x.level = source >= 0 ? candidate(source, e) : LV_UNKNOWN;
   if (x.level != LV_DEFAULT && x.level != LV_INFO && x.level != LV_DEBUG && x.level != LV_ERROR && x.level != LV_FAULT)
     x.level = LV_UNKNOWN;
   x.pid = e->pid;

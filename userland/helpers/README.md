@@ -43,7 +43,7 @@ What: a root service that asks diagnosticd for the live stream of every process 
   `log/oslog.log`; `ONEIOS-OSLOG ...` lines on the console at start and on failures.
 - **Levels:** the entry's level byte is found at start by a self-test (one default and one error line of its own);
   the status says which place won, or that the levels are `?` (then `level=` keeps nothing; the other rules still
-  work).
+  work; `level_byte=N` in the filter forces one of the four places the status line prints).
 - **Cost:** no info/debug lines unless asked; the filter takes well under a microsecond an entry on the PC
   (200,000 entries in 0.13 s with the writing); diagnosticd does the decoding work for every process while the
   stream is open, so the service is for debugging sessions (`enable=0` in the filter stops the stream).
