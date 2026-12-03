@@ -21,13 +21,18 @@ must equal the app's, which `build.sh` builds into the engine. There is no netwo
 
 ## How an install becomes an app
 
-1. `yumi-installerd install FILE.ipa`: re-signs every Mach-O, writes its CDHashes to
-   `/private/var/oneios/trust-inbox/<bundle>.json`, places the bundle in `/private/var/ngpu/apps/<Name>.app`.
+1. `yumi-installerd install FILE.ipa`: sets the bundle's modes (folders and Mach-Os 0755, every other file 0644:
+   the zip's own modes are not kept, since a zip made without Unix modes left the app's executable at 0644, which
+   posix_spawn refuses with no crash report; the log says `modes of the .ipa: ...` when it changed any), re-signs
+   every Mach-O, writes its CDHashes to `/private/var/oneios/trust-inbox/<bundle>.json`, places the bundle in
+   `/private/var/ngpu/apps/<Name>.app`.
 2. Restart: the loader folds the inbox into the owner trust module of the boot Image
    (`xnuloader-crosvm --trust-inbox DIR`); oneios-appreg copies the bundle into the view the kernel mounts over
    `/Applications` (hosted 0091) and registers it. An arm64 (not arm64e) app runs as a non-platform process (kernel
    patch 0083).
-3. `yumi-installerd finalize` (each boot) reports whether each pending app is visible yet.
+3. `yumi-installerd finalize` (each boot) sets the same modes on the bundles of the apps already installed (ours and
+   oneios-appreg's two copies; `modes of PATH: ...` when it changed any) and reports whether each pending app is
+   visible yet.
 
 Not `/var/containers/Bundle/Application`: a bundle placed there by hand, unknown to containermanagerd, is gone at the
 next boot (first on-device run, 2026-12-01).

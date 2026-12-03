@@ -82,6 +82,50 @@ static void collect_machos(NSString *dir, NSMutableArray<NSString *> *out) {
   }
 }
 
+// ---- the bundle's file modes ----
+// unzip.c takes each file's mode from the zip (0644 when the entry has none), and thinning and signing keep it. A zip
+// made on Windows, or by a tool that writes no Unix modes, so leaves the app's executable at 0644: posix_spawn then
+// refuses it (EACCES) before the kernel reads its code, with no crash report and no kernel line (2026-12-03: what
+// Discord and Subway Surfers showed; the cause there is a hypothesis until the logs say so). Write bits for others on
+// root's files of a bundle that mobile runs are not wanted either. So every folder becomes 0755, every Mach-O 0755,
+// every other file 0644 (links are left alone). Counts the changes; *exe_mode gets the main executable's mode before
+// (-1: not seen).
+struct mode_fixes { int machos, files, dirs; int exe_mode; };
+
+static void fix_one(NSString *path, BOOL is_main, struct mode_fixes *f) {
+  struct stat st;
+  const char *p = path.fileSystemRepresentation;
+  if (lstat(p, &st) != 0 || S_ISLNK(st.st_mode)) return;
+  mode_t want;
+  if (S_ISDIR(st.st_mode)) want = 0755;
+  else if (S_ISREG(st.st_mode)) want = macho_is_macho(p) ? 0755 : 0644;
+  else return;
+  if (is_main) f->exe_mode = (int)(st.st_mode & 07777);
+  if ((st.st_mode & 07777) == want || chmod(p, want) != 0) return;
+  if (S_ISDIR(st.st_mode)) f->dirs++;
+  else if (want == 0755) f->machos++;
+  else f->files++;
+}
+
+static struct mode_fixes fix_modes(NSString *app, NSString *exe) {
+  struct mode_fixes f = {0, 0, 0, -1};
+  NSString *main_exe = exe ? [app stringByAppendingPathComponent:exe] : nil;
+  fix_one(app, NO, &f);
+  for (NSString *rel in [NSFileManager.defaultManager enumeratorAtPath:app]) {
+    NSString *full = [app stringByAppendingPathComponent:rel];
+    fix_one(full, main_exe && [full isEqualToString:main_exe], &f);
+  }
+  return f;
+}
+
+static void say_modes(NSString *what, struct mode_fixes f) {
+  if (!f.machos && !f.files && !f.dirs) return;
+  yi_log("modes of %@: %d Mach-O(s) set to 0755, %d file(s) to 0644, %d folder(s) to 0755%@", what, f.machos, f.files,
+         f.dirs, f.exe_mode >= 0 && (f.exe_mode & 0111) != 0111
+           ? [NSString stringWithFormat:@"; the app's executable was %03o (not executable: iOS could not start it)", f.exe_mode]
+           : @"");
+}
+
 static NSString *hex_of(const uint8_t *b, int n) {
   NSMutableString *s = [NSMutableString stringWithCapacity:n * 2];
   for (int i = 0; i < n; i++) [s appendFormat:@"%02x", b[i]];
@@ -130,6 +174,8 @@ int yi_install(const char *ipa_path) {
       yi_log("REFUSED: %@ is a OneiOS bundle id; an .ipa may not use com.oneios.*", bundle_id); rm_rf(work_c); return 3;
     }
     yi_log("app %@ (%@)", bundle_id, info[@"CFBundleName"] ?: exe);
+
+    say_modes(@"the .ipa", fix_modes(app, exe));
 
     NSMutableArray<NSString *> *machos = [NSMutableArray array];
     collect_machos(app, machos);
@@ -222,6 +268,22 @@ int yi_install(const char *ipa_path) {
 int yi_finalize(void) {
   @autoreleasepool {
     NSFileManager *fm = NSFileManager.defaultManager;
+    // The modes of the apps installed before fix_modes, in the three places their bundle is: ours and oneios-appreg's
+    // two copies (the view over /Applications, the staged system apps). Only bundles Yumi Installer recorded.
+    for (NSString *name in [fm contentsOfDirectoryAtPath:@(YI_INSTALLED) error:nil]) {
+      if (![name.pathExtension isEqualToString:@"plist"]) continue;
+      NSDictionary *r = [NSDictionary dictionaryWithContentsOfFile:[@(YI_INSTALLED) stringByAppendingPathComponent:name]];
+      NSString *leaf = [r[@"app_path"] isKindOfClass:[NSString class]] ? [r[@"app_path"] lastPathComponent] : nil;
+      if (![leaf hasSuffix:@".app"] || [leaf hasPrefix:@"."]) continue;
+      NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+                            [[@(YI_APPS_ROOT) stringByAppendingPathComponent:leaf] stringByAppendingPathComponent:@"Info.plist"]];
+      NSString *exe = [info[@"CFBundleExecutable"] isKindOfClass:[NSString class]] ? info[@"CFBundleExecutable"] : nil;
+      for (NSString *dir in @[ @(YI_APPS_ROOT), @"/private/var/oneios/appsview", @"/private/var/staged_system_apps" ]) {
+        NSString *bundle = [dir stringByAppendingPathComponent:leaf];
+        BOOL is_dir = NO;
+        if ([fm fileExistsAtPath:bundle isDirectory:&is_dir] && is_dir) say_modes(bundle, fix_modes(bundle, exe));
+      }
+    }
     NSArray *pend = [fm contentsOfDirectoryAtPath:@(YI_PENDING) error:nil];
     if (pend.count == 0) return 0;
     int failures = 0;
