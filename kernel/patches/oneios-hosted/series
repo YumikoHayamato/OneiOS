@@ -401,3 +401,8 @@
 # first, at a pressure rise: backboardd's Metal plug-in gives back what it keeps only when it hears of the pressure, and
 # XNU's order (least important first, 250 ms apart) reached it after jetsam. README.md, "0096".
 0096-native-wired-owners-pressure-order.patch
+# native-loop-jobs-off (0097; agent/memory's 0094, 2026-12-03): 0053's default list += com.apple.aonsensed, com.apple.prngseedd
+# (seputil), com.apple.lskdd, com.apple.lskdP7d: daemons whose hardware the VM has not (AON, SEP, FairPlayIOKit), started
+# again every few seconds in run-v17 (each a whole launch). The same labels are daemons.toml's group loops for new seeds.
+# oneios-disable-jobs=com.apple.accessibility.axassetsd is the old list (a list given replaces the default); oneios-enable-jobs=LABEL turns one on again.
+0097-native-loop-jobs-off.patch

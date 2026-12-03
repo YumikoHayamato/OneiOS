@@ -1,0 +1,34 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 3ed913d..b36fc33 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9017,7 +9017,28 @@ oneios_jobs_disable(void)
+ 	/* 0086: the list is built in a static buffer (this runs once, before launchd): the boot argument's, then the preset's */
+ 	static char labels[2048];
+ 	vfs_context_t ctx = vfs_context_current();
+-	strlcpy(labels, "com.apple.accessibility.axassetsd", sizeof(labels));
++	/*
++	 * OneiOS (0097): the default list also stops the respawn loops of daemons whose hardware this VM has not
++	 * (userland/config/daemons.toml, group loops). In run-v17 (2026-12-03) the console's rate-limited shared-region lines
++	 * alone named xpcproxy 396 times, lskdd 126, seputil 85 and aonsensed 61: each a process started again within seconds,
++	 * each a whole launch (xpcproxy, dyld, MobileGestalt), while Safari's video ran the VM out of memory.
++	 *   com.apple.aonsensed   Always-On sensing: no AON processor here (wifid and locationd read AONSense.isAvailable false).
++	 *                         It exits (exit(0) in upstream's iOS log) and launchd starts it again as the publisher of
++	 *                         com.apple.proximity.launch, which deviceaccessd subscribes to: every 3-10 s here.
++	 *   com.apple.prngseedd   `seputil --daemonize-reseed`: no SEP to reseed from; its xpc activity
++	 *                         (com.apple.prngseedd.reseed, interval 1800 s) never completes and starts it again about
++	 *                         every 10 s.
++	 *   com.apple.lskdd       FairPlay's key daemon (lskd; it opens FairPlayIOKitUserClient, which this kernel collection has
++	 *   com.apple.lskdP7d     not, as fairplayd.H2, already off by the daemon policy). Mach services on demand with
++	 *                         ThrottleInterval 0: started again every few seconds from the first video Safari played. The P7
++	 *                         twin is the same daemon for trees with device-supports-gf2 (the same services).
++	 * akshaynexus/OneiOS stopped the first two on the S24 Ultra (its 0053 default since 2026-11-22). A label the image lacks
++	 * is only an entry in the file. To run one again on a Data store that has it disabled: oneios-enable-jobs=LABEL (0044),
++	 * once. A list given in oneios-disable-jobs replaces this one: oneios-disable-jobs=com.apple.accessibility.axassetsd
++	 * is the list before 0097 (take22-25's Images gave axassetsd, aonsensed and prngseedd themselves).
++	 */
++	strlcpy(labels, "com.apple.accessibility.axassetsd,com.apple.aonsensed,com.apple.prngseedd,com.apple.lskdd,"
++	    "com.apple.lskdP7d", sizeof(labels));
+ 	(void)PE_parse_boot_argn("oneios-disable-jobs", labels, 256);
+ 	if (!strcmp(labels, "-")) {
+ 		labels[0] = 0;

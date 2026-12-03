@@ -1571,6 +1571,36 @@ new to the VM. Risks: a process past 512 MiB is woken first at every rise (it ma
 Off: `oneios-wired-log=0` (no `oneios-wired:` and no `oneios-pressure-notes:` line) and `oneios-pressure-big=0` (XNU's
 order). The `oneios-gpu-large:` line has no switch of its own: it goes with the GPU archive's memory report.
 
+## 0097-native-loop-jobs-off.patch (agent/memory, 2026-12-03)
+
+0053's default list (`oneios-disable-jobs=`, written into the Data store's `disabled.plist` before launchd) grows from
+axassetsd to `com.apple.accessibility.axassetsd,com.apple.aonsensed,com.apple.prngseedd,com.apple.lskdd,
+com.apple.lskdP7d`; the same four are `userland/config/daemons.toml`'s group `loops` for a new seed.
+
+Why: in run-v17 the console's rate-limited `triggered unnest ... of DYLD shared region` lines (one per process start)
+named xpcproxy 396 times, lskdd 126, seputil 85, aonsensed 61: daemons started again every few seconds for hours, each a
+whole launch (xpcproxy, dyld, MobileGestalt). From the image's `/System/Library/xpc/launchd.plist` (read with
+`oneios-tool image apfs-copy`): `com.apple.aonsensed` (KeepAlive SuccessfulExit false, RunAtLoad, publishes
+`com.apple.proximity.launch`; no AON processor here), `com.apple.prngseedd` (`seputil --daemonize-reseed`, xpc activity
+`com.apple.prngseedd.reseed`; no SEP), `com.apple.lskdd` and its twin `com.apple.lskdP7d` (for trees with
+`device-supports-gf2`): FairPlay's key daemon (its strings name `com.apple.fairplay.lskd`, `fpssdk`,
+`FairPlayIOKitUserClient`; the kernel collection has no FairPlayIOKit, and fairplayd.H2 is already off by the policy),
+on demand through its Mach services with ThrottleInterval 0; in run-v17 it began with Safari's video. None is
+`DisableAllowed = false` (`com.apple.jetsamproperties.V54.plist`), so launchd honours the entries. akshaynexus/OneiOS
+stopped the first two on the S24 Ultra on 2026-11-22.
+
+Undo: `oneios-disable-jobs=com.apple.accessibility.axassetsd` (the list before 0097) for a new store, and
+`oneios-enable-jobs=LABEL` (0044) once for one that has them disabled. What it costs: nothing these daemons can do
+here (no AON, no SEP, no FairPlay); a client that looks up `com.apple.lskdd` gets no service at once instead of a
+daemon that exits. If a client then retries in a loop (as Maps did with navd), `oneios-cpu` lines show it.
+
+Checked: `git apply --check` after 0096 on the take22-25 tree, `-fsyntax-only` of the patched `kern_exec.c` with the native
+compile record. Not booted. Built into the consolidated kernel of 2026-12-04.
+
+A list in `oneios-disable-jobs` replaces the default one (0086 reads the argument over it): take22-25's Images give
+`com.apple.accessibility.axassetsd,com.apple.aonsensed,com.apple.prngseedd`, so with those arguments unchanged lskdd and
+lskdP7d still run; add the two labels to the argument, or drop it, for this patch's list.
+
 ## One series (2026-12-03): the take22-25 kernel and the installer's kernel joined
 
 Two lineages left `0d69b4e` (2026-11-25) and both used the numbers 0083-0086:

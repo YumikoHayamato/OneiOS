@@ -155,7 +155,13 @@ labels = ["com.apple.aned", "com.apple.fairplayd.H2"]
 [group.loops]
 default = true
 source = "crash loops measured on this phone (2026-11-12, sheng-exc). axassetsd lists the speech synthesis audio units (TextToSpeech fetchExtensions for com.apple.AudioUnit-Speech) at load and again on com.apple.coreaudio.components.changed and LaunchServices.ApplicationsChanged: runningboardd launched SiriAUSP, MacinTalkAUSP, MauiAUSP and KonaSynthesizer for it (84 of 84 launches in iOS's log) and launchd killed each still in dyld ('Extension is hanging on launch', XPC_EXIT_REASON_EXTENSION_CHECK_IN_TIMEOUT; EXC_CRASH SIGKILL, code 0x9000000), in bursts every 8-10 s for about 50 s; the 4 corpses at a time used the kernel's corpse limit, so a later crash had no report. Costs: Accessibility's downloadable assets (extra voices, Sound Recognition, Magnifier, Back Tap and image-caption models); the built-in voices stay. A Data store from an older seed gets it from the kernel (hosted 0053)"
-labels = ["com.apple.accessibility.axassetsd"]
+labels = ["com.apple.accessibility.axassetsd", "com.apple.aonsensed", "com.apple.prngseedd", "com.apple.lskdd", "com.apple.lskdP7d"]
+
+[group.loops.reasons]
+"com.apple.aonsensed" = "Always-On sensing: no AON processor in the VM (wifid and locationd read AONSense.isAvailable false). It exits and launchd starts it again as the publisher of com.apple.proximity.launch: every 3-10 s in run-v17 (2026-12-03, native VM), each a whole launch (xpcproxy, dyld, MobileGestalt). akshaynexus/OneiOS stopped it on the S24 Ultra on 2026-11-22. A Data store from an older seed gets it from the kernel (native 0097)"
+"com.apple.prngseedd" = "seputil --daemonize-reseed: no SEP to reseed from; its xpc activity com.apple.prngseedd.reseed (interval 1800 s) never completes and starts it again about every 10 s (run-v17; upstream on 2026-11-22). Kernel: 0097"
+"com.apple.lskdd" = "FairPlay's key daemon (lskd: its strings name com.apple.fairplay.lskd, fpssdk and FairPlayIOKitUserClient; the collection has no FairPlayIOKit, as fairplayd.H2 in group hardware). On demand through its Mach services with ThrottleInterval 0: started again every few seconds from the first video Safari played (run-v17). Costs nothing FairPlay could do here. Kernel: 0097"
+"com.apple.lskdP7d" = "lskdd's twin for device trees with device-supports-gf2 (the same Mach services): off with it. Kernel: 0097"
 
 [group.store]
 default = false
