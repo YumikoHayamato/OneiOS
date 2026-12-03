@@ -1496,6 +1496,41 @@ before 0036/0037's look at the LaunchServices store. Stage 5: Settings and Weath
 hides one is unmounted at once. `oneios-apps-view=0` turns it off. Serial: `oneios-apps-view: ... stage N, status N`.
 Built into take24's kernel (`git apply` after 0090); not run on the phone.
 
+## 0092-native-dyld-rw-data-const.patch (agent/survey, 2026-12-03)
+
+Upstream akshaynexus/OneiOS's hosted `0082-dyld-rw-data-const.patch` (97fc3b72, 2026-11-22, and its fix in 0cc96d48,
+2026-12-03; MIT) for the native kernel, under `#if XNU_HOSTED || XNU_ONEIOS_NATIVE` in `bsd/kern/kern_sysctl.c`.
+
+What it fixes: every process start unnests the nested DYLD shared region. The native VM's console in run-v17
+(2026-12-03, `appinst-test/run-v17/serial.txt`) has 769 `triggered unnest of range 0x1f6a00000->0x1f8a00000 of DYLD
+shared region` lines (the kernel rate-limits them), one per process start: xpcproxy 397, lskdd 128, seputil 85,
+aonsensed 61, then oneios-init, launchd and every other process once. Upstream found the cause in dyld-27062 (24A446):
+with no TPRO (`dyld_hw_tpro_pagers=1` is passed only by Apple's kernel on TPRO hardware) dyld's
+`DyldCacheDataConstLazyScopedWriter::makeWriteable` vm_protects all six `CONST_DATA` mappings of the cache (about
+367 MiB) to `VM_PROT_COPY|READ|WRITE` and back to `READ` before it writes the cache's 7 function-variant pointers into
+`__TPRO_CONST`; `vm_map_protect` unnests the region and the process faults those pages into its own tables again. This
+VM has PAC but no TPRO, so the same happens here.
+
+What the patch changes: `oneios_dyld_flags_init` (`STARTUP(LOCKDOWN)`, after `vm_commpage_init`, before `bsd_init`
+starts launchd) ORs `0x200000` into the global `dyld_flags` and updates the commpage: dyld's
+`ProcessConfig::Process` then sets `enableReadOnlyDataConst = false`, launchd's dyld maps `CONST_DATA` read-write
+copy-on-write (as `__DATA`) and `makeWriteable` returns without a protect. The global (not only the commpage) matters:
+the board's `offline-owner-systemos-mount.patch` (Droid-VM/UniXNU) does `dyld_flags |= 8;
+commpage_update_dyld_flags(dyld_flags)` right before launchd, which took a commpage-only bit away again (upstream's
+first 0082 had exactly that fault). `sysctl_dyld_flags` logs launchd's write and adds the bit back if it is missing.
+`oneios-dyld-rw-data-const=0` is the old way.
+
+What it costs: `__DATA_CONST` of the shared cache is writable copy-on-write in every process, as before iOS made it
+read-only; a stray write changes only that process's copy of one page. dyld's `__TPRO_CONST` protects (3 small ranges)
+stay. What it does not fix: the respawn loops themselves (xpcproxy/lskdd/seputil/aonsensed restart every few seconds;
+see the daemon policy), and it is not the main holder of the 4.7 GB wired seen in run-v17 (expected gain: fewer page
+faults and private page tables per process start; upstream measured about half the vm_protect calls per start).
+
+Tested: `git apply --check` on pristine xnu-12377.121.6 `bsd/kern/kern_sysctl.c` (no patch of this series, the board's
+or the kernel base's touches that file). Not compiled, not booted. On the phone these lines prove it:
+`oneios-dyld-flags: commpage dyld flags 0x200008` (or `0x200000`), `oneios-dyld-flags: launchd set kern.dyld_flags 0x...`
+with bit 0x200000 and no `, 0x200000 added again`, and no `triggered unnest of range ... of DYLD shared region` line.
+
 ## One series (2026-12-03): the take22-25 kernel and the installer's kernel joined
 
 Two lineages left `0d69b4e` (2026-11-25) and both used the numbers 0083-0086:

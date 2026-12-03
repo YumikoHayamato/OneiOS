@@ -1,0 +1,75 @@
+diff --git a/bsd/kern/kern_sysctl.c b/bsd/kern/kern_sysctl.c
+--- a/bsd/kern/kern_sysctl.c
++++ b/bsd/kern/kern_sysctl.c
+@@ -2316,6 +2316,55 @@ reset_osvariant_status(void)
+ extern void commpage_update_dyld_flags(uint64_t);
+ TUNABLE_WRITEABLE(uint64_t, dyld_flags, "dyld_flags", 0);
+ 
++#if XNU_HOSTED || XNU_ONEIOS_NATIVE
++/*
++ * OneiOS native (0092: upstream akshaynexus/OneiOS hosted 0082 "dyld-rw-data-const", 97fc3b72 and its fix in 0cc96d48,
++ * MIT): the shared cache's __DATA_CONST is mapped copy-on-write, as __DATA is, because this VM has no TPRO either (the
++ * Gunyah guest on the S25 Ultra's Oryon cores has PAC, not Apple's per-thread write permission).
++ *
++ * dyld (dyld-27062, 24A446) writes the cache's 7 function-variant pointers (QuartzCore, libdispatch, AVConference:
++ * `__builtin_available.mte_enabled`, `_dispatch_tagging_enabled`) into the cache's __TPRO_CONST in every process.
++ * Before the first such write, DyldCacheDataConstLazyScopedWriter::makeWriteable calls makeDataConstWritable, which
++ * vm_protects every CONST_DATA mapping of the cache (6 ranges, about 367 MiB) to VM_PROT_COPY|READ|WRITE and, at the
++ * end of the scope, back to READ, unless apple[] has dyld_hw_tpro_pagers=1 (Apple's kernel on TPRO hardware). So every
++ * process unnests the nested shared region over __DATA_CONST and __AUTH_CONST and faults those pages into its own
++ * page tables again. On the phone (native VM, run-v17, 2026-12-03): 769 `triggered unnest of range
++ * 0x1f6a00000->0x1f8a00000 of DYLD shared region` lines in the console (the kernel rate-limits them), one per process
++ * start, from oneios-init and launchd on; xpcproxy 397, lskdd 128, seputil 85, aonsensed 61.
++ *
++ * Bit 21 (0x200000) of the commpage's dyld flags (_COMM_PAGE_DYLD_FLAGS) turns dyld's read-only __DATA_CONST off:
++ * ProcessConfig::Process sets enableReadOnlyDataConst = !(flags & 0x200000). Then launchd's dyld maps the CONST_DATA
++ * mappings of the shared region with init protection READ|WRITE (copy-on-write, as __DATA), and makeWriteable returns
++ * without a vm_protect. A write a process still makes to __DATA_CONST copies only the page it writes.
++ * The bit goes into the global dyld_flags, not only into the commpage: the board's offline-owner-systemos-mount.patch
++ * (Droid-VM/UniXNU) later does `dyld_flags |= 8; commpage_update_dyld_flags(dyld_flags)` right before launchd, which
++ * with a commpage-only write took the bit away again (upstream's first 0082 had that fault; its 0cc96d48 fixed it).
++ * A write of kern.dyld_flags by launchd keeps it: dyld reads the commpage and keeps bit 21 when it writes the flags back
++ * (setupDyldCommPage), and this kernel adds the bit again if it is not there.
++ * oneios-dyld-rw-data-const=0: not done (read-only __DATA_CONST, every process unnests: the old way, for a comparison).
++ * Lines: `oneios-dyld-flags: commpage dyld flags 0x...` at boot, `oneios-dyld-flags: launchd set kern.dyld_flags 0x...`
++ * at each launchd write.
++ */
++static TUNABLE(uint32_t, oneios_dyld_rw_data_const, "oneios-dyld-rw-data-const", 1);
++#define ONEIOS_DYLD_FLAG_RW_DATA_CONST 0x200000ULL
++
++static void
++oneios_dyld_flags_init(void)
++{
++	if (oneios_dyld_rw_data_const == 0) {
++		printf("oneios-dyld-flags: commpage dyld flags 0x%llx (oneios-dyld-rw-data-const=0: read-only __DATA_CONST, "
++		    "every process unnests the shared cache)\n", dyld_flags);
++		return;
++	}
++	dyld_flags |= ONEIOS_DYLD_FLAG_RW_DATA_CONST;
++	commpage_update_dyld_flags(dyld_flags);
++	printf("oneios-dyld-flags: commpage dyld flags 0x%llx (0x200000: the shared cache's __DATA_CONST is copy-on-write, "
++	    "no TPRO here)\n", dyld_flags);
++}
++/* after vm_commpage_init (kernel_bootstrap_thread) and before bsd_init starts launchd */
++STARTUP(LOCKDOWN, STARTUP_RANK_MIDDLE, oneios_dyld_flags_init);
++#endif /* XNU_HOSTED || XNU_ONEIOS_NATIVE */
++
+ STATIC int
+ sysctl_dyld_flags(__unused struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
+ {
+@@ -2329,6 +2378,15 @@ sysctl_dyld_flags(__unused struct sysctl_oid *oidp, void *arg1, int arg2, struct
+ 
+ 	int res = sysctl_handle_quad(oidp, arg1, arg2, req);
+ 	if (req->newptr && res == 0) {
++#if XNU_HOSTED || XNU_ONEIOS_NATIVE
++		/* 0092: the flags launchd's dyld wrote, once per launchd start (its bit 21 is kept, see above) */
++		printf("oneios-dyld-flags: launchd set kern.dyld_flags 0x%llx%s\n", dyld_flags,
++		    oneios_dyld_rw_data_const != 0 && !(dyld_flags & ONEIOS_DYLD_FLAG_RW_DATA_CONST) ?
++		    ", 0x200000 added again" : "");
++		if (oneios_dyld_rw_data_const != 0) {
++			dyld_flags |= ONEIOS_DYLD_FLAG_RW_DATA_CONST;
++		}
++#endif /* XNU_HOSTED || XNU_ONEIOS_NATIVE */
+ 		commpage_update_dyld_flags(dyld_flags);
+ 	}
+ 	return res;

@@ -359,6 +359,16 @@
 # on the phone by the platform sandbox (take23); the kernel mounts /private/var/oneios/appsview there itself, after the Data
 # mount, with a self-check (Settings and Weather still found, else unmounted). oneios-apps-view=0 turns it off.
 0091-own-apps-view.patch
+# native-dyld-rw-data-const (0092, 2026-12-03, agent/survey): upstream akshaynexus/OneiOS hosted 0082 (97fc3b72, with its
+# 0cc96d48 fix; MIT) for the native kernel. With no TPRO, dyld-27062 vm_protects the shared cache's six CONST_DATA ranges
+# (about 367 MiB) VM_PROT_COPY|READ|WRITE and back in every process, which unnests the nested shared region: run-v17
+# (2026-12-03) logged 769 `triggered unnest of range 0x1f6a00000->0x1f8a00000 of DYLD shared region`, one per process
+# start. Bit 0x200000 of the commpage's dyld flags makes launchd's dyld map __DATA_CONST copy-on-write (no protects, no
+# unnest). The bit goes into the global dyld_flags, so the board's offline-owner-systemos-mount write (`|= 8`) keeps it.
+# Numbered 0092: 0087-0089 are the take22-25 lineage's (pressure level, GPU role, display trim). oneios-dyld-rw-data-const=0
+# is the old way. Applies on pristine xnu-12377.121.6 (no other patch of the series or the board touches kern_sysctl.c).
+# README.md, "0092".
+0092-native-dyld-rw-data-const.patch
 # ---- One series for both lineages (2026-12-03). The take22-25 kernel (0083-0091 above) and the installer's kernel
 # ("appinst", ci/appinst-intel) split at 0d69b4e and both numbered 0083-0086. The take numbers stay; the installer's three
 # patches follow here with new numbers, unchanged but for the numbers in their comments. README.md, "One series".
