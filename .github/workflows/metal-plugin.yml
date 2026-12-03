@@ -2,7 +2,9 @@
 # for an owner who has no Linux iPhoneOS SDK (no Apple ID for the Xcode .xip).
 #
 # Apple's files never leave the runner: the SystemOS image is fetched from Apple's CDN into inputs/, the iOS 27 stubs
-# are made from it into out/ios27-tbd, and both are deleted at the end. The only output is this project's own code,
+# are made from it into out/ios27-tbd, and both are deleted at the end. The Actions cache holds only encrypted entries (the
+# stubs, and the plug-in's Turnip and Rust bridge builds, which are compiled against them), with the same key; the
+# decrypted copies and the build tree (out/metal) are deleted at the end too. The only output is this project's own code,
 # built: out/userland/NativeAdrenoMetal.{bundle,gpuaddon,build.json} and out/userland/helpers, packed and encrypted with the repository secret
 # METAL_ARTIFACT_KEY (openssl AES-256-CBC, PBKDF2), kept one day. On the PC:
 #   gh run download RUN -n metal-plugin -D DIR
@@ -36,6 +38,8 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ inputs.xcode || '27.2' }}.app/Contents/Developer
       P: profiles/ios-27.0.1-iPhone18,2.toml
+      # "[helpers-only]" in the pushed commit's message skips the Metal plug-in (its steps test env.PLUGIN)
+      PLUGIN: ${{ !contains(github.event.head_commit.message, '[helpers-only]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Xcode on this runner (a standard image may carry another 27.x than the pinned one)
@@ -116,20 +120,119 @@ jobs:
       - name: GL Probe, why OpenGL ES gets no context (userland/glprobe)
         run: |
           userland/glprobe/build.sh
-      - name: Metal plug-in
-        # "[helpers-only]" in the pushed commit's message skips it (about 30 minutes)
-        if: ${{ !contains(github.event.head_commit.message, '[helpers-only]') }}
+      # The plug-in's two long builds are cached as products, keyed by everything each reads (userland/metal/build.sh keys,
+      # after stage): Turnip's libvulkan_freedreno.dylib (Mesa, meson+ninja) and the Rust bridge's libadreno_metal_bridge.a
+      # (fat LTO). Both are compiled against Apple's SDK and stubs, so they are cached only encrypted with METAL_ARTIFACT_KEY,
+      # as the stubs are, and removed at the end. A hit skips that build; a miss (or an entry that does not decrypt) is the
+      # normal build, saved right after it succeeds. The frontend and plug-in sources are in neither key: a change to
+      # build.sh's staging edits of NativeBridgeMetalFrontend.mm rebuilds only the plug-in (two .mm files and the link).
+      - name: Metal plug-in, staged sources and cache keys
+        id: mkeys
+        if: env.PLUGIN == 'true'
+        run: |
+          export PATH="$(brew --prefix bison)/bin:$PATH:$(brew --prefix llvm)/bin"
+          userland/metal/build.sh stage
+          userland/metal/build.sh keys > metal-keys.txt
+          grep -E '^(turnip|bridge)=[0-9a-f]{64}$' metal-keys.txt >> "$GITHUB_OUTPUT"
+          [ "$(grep -cE '^(turnip|bridge)=[0-9a-f]{64}$' metal-keys.txt)" = 2 ] || { cat metal-keys.txt; exit 1; }
+          cat metal-keys.txt
+          rm -f metal-keys.txt
+      - name: Turnip, encrypted, from the cache
+        id: turnipcache
+        if: env.PLUGIN == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: metalcache/turnip.tar.zst.enc
+          key: metal-turnip-v1-${{ steps.mkeys.outputs.turnip }}
+      - name: The cached Turnip, decrypted
+        id: turnipdec
+        if: env.PLUGIN == 'true' && steps.turnipcache.outputs.cache-hit == 'true'
+        env:
+          KEY: ${{ secrets.METAL_ARTIFACT_KEY }}
+        run: |
+          if openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:KEY -in metalcache/turnip.tar.zst.enc | zstd -d -q | tar -C out/metal/root -xf - \
+             && [ -f out/metal/root/build/mesa-tu-ios27/src/freedreno/vulkan/libvulkan_freedreno.dylib ]; then
+            echo "metal cache: Turnip from the cache, not built ($(wc -c < out/metal/root/build/mesa-tu-ios27/src/freedreno/vulkan/libvulkan_freedreno.dylib) bytes)"
+            echo ok=true >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::the cached Turnip did not decrypt or unpack: it is built"
+            rm -f out/metal/root/build/mesa-tu-ios27/src/freedreno/vulkan/libvulkan_freedreno.dylib
+          fi
+          rm -f metalcache/turnip.tar.zst.enc
+      - name: Turnip (Mesa), built
+        if: env.PLUGIN == 'true' && steps.turnipdec.outputs.ok != 'true'
+        env:
+          KEY: ${{ secrets.METAL_ARTIFACT_KEY }}
+        run: |
+          export PATH="$(brew --prefix bison)/bin:$PATH:$(brew --prefix llvm)/bin"
+          echo "metal cache: Turnip built (key metal-turnip-v1-${{ steps.mkeys.outputs.turnip }})"
+          userland/metal/build.sh turnip
+          mkdir -p metalcache
+          tar -C out/metal/root -cf - build/mesa-tu-ios27/src/freedreno/vulkan/libvulkan_freedreno.dylib build/mesa-tu-ios27/builtin-build-profile.json \
+            | zstd -9 -q -T0 \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:KEY -out metalcache/turnip.tar.zst.enc
+          ls -l metalcache
+      - name: The encrypted Turnip into the cache
+        if: env.PLUGIN == 'true' && steps.turnipdec.outputs.ok != 'true' && steps.turnipcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: metalcache/turnip.tar.zst.enc
+          key: metal-turnip-v1-${{ steps.mkeys.outputs.turnip }}
+      - name: The Rust bridge, encrypted, from the cache
+        id: bridgecache
+        if: env.PLUGIN == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: metalcache/bridge.tar.zst.enc
+          key: metal-bridge-v1-${{ steps.mkeys.outputs.bridge }}
+      - name: The cached bridge, decrypted
+        id: bridgedec
+        if: env.PLUGIN == 'true' && steps.bridgecache.outputs.cache-hit == 'true'
+        env:
+          KEY: ${{ secrets.METAL_ARTIFACT_KEY }}
+        run: |
+          if openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:KEY -in metalcache/bridge.tar.zst.enc | zstd -d -q | tar -C out/metal/root -xf - \
+             && [ -f out/metal/root/build/adreno-metal-bridge/ios27/libadreno_metal_bridge.a ]; then
+            echo "metal cache: the bridge from the cache, not built ($(wc -c < out/metal/root/build/adreno-metal-bridge/ios27/libadreno_metal_bridge.a) bytes)"
+            echo ok=true >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::the cached bridge did not decrypt or unpack: it is built"
+            rm -f out/metal/root/build/adreno-metal-bridge/ios27/libadreno_metal_bridge.a
+          fi
+          rm -f metalcache/bridge.tar.zst.enc
+      - name: The Rust bridge (metal2vulkan), built
+        if: env.PLUGIN == 'true' && steps.bridgedec.outputs.ok != 'true'
+        env:
+          KEY: ${{ secrets.METAL_ARTIFACT_KEY }}
+        run: |
+          export PATH="$(brew --prefix bison)/bin:$PATH:$(brew --prefix llvm)/bin"
+          echo "metal cache: the bridge built (key metal-bridge-v1-${{ steps.mkeys.outputs.bridge }})"
+          userland/metal/build.sh bridge
+          mkdir -p metalcache
+          tar -C out/metal/root -cf - build/adreno-metal-bridge/ios27/libadreno_metal_bridge.a \
+            | zstd -9 -q -T0 \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:KEY -out metalcache/bridge.tar.zst.enc
+          ls -l metalcache
+      - name: The encrypted bridge into the cache
+        if: env.PLUGIN == 'true' && steps.bridgedec.outputs.ok != 'true' && steps.bridgecache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: metalcache/bridge.tar.zst.enc
+          key: metal-bridge-v1-${{ steps.mkeys.outputs.bridge }}
+      - name: Metal plug-in (the frontend, the plug-in, the link, the bundle)
+        if: env.PLUGIN == 'true'
         run: |
           export PATH="$(brew --prefix bison)/bin:$PATH"
           # llvm-as for the translator's fixture: the bridge script looks in /opt/homebrew (arm64 runners); on the
           # Intel runner brew's LLVM is in /usr/local/opt/llvm. Last on PATH: clang stays Xcode's.
           export PATH="$PATH:$(brew --prefix llvm)/bin"
-          userland/metal/build.sh
+          METAL_BRIDGE_BUILT=1 userland/metal/build.sh plugin
+          userland/metal/build.sh finish
           ls -la out/userland
       - name: The build's own logs (on a failure)
         if: failure()
         run: |
-          for f in out/metal/root/.cache/*.log out/metal/root/build/*.log; do
+          for f in out/metal/root/.cache/*.log out/metal/root/build/*.log out/metal/root/build/adreno-metal-bridge/*.log; do
             [ -f "$f" ] && { echo "::group::$f"; tail -60 "$f"; echo "::endgroup::"; }
           done
           true
@@ -154,4 +257,5 @@ jobs:
           if-no-files-found: error
       - name: Apple's files off the runner
         if: always()
-        run: rm -rf inputs out/ios27-tbd out/ios27-cache out/image ship tbdcache
+        # (out/metal: the plug-in's build tree, with the decrypted cached Turnip and bridge; metalcache: their encrypted entries)
+        run: rm -rf inputs out/ios27-tbd out/ios27-cache out/image ship tbdcache metalcache out/metal

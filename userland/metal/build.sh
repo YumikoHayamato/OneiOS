@@ -2,7 +2,7 @@
 # Build the Metal plug-in, NativeAdrenoMetal.bundle, for iOS 27 arm64e on macOS (Xcode) or Linux, for this guest's shared cache.
 #
 #   scripts/bg.sh metal userland/metal/build.sh            everything (about 25 minutes the first time)
-#   userland/metal/build.sh stage|turnip|plugin|finish|addon   one step
+#   userland/metal/build.sh stage|turnip|bridge|plugin|finish|addon|keys   one step (keys: the CI cache keys, after stage)
 #
 # What is built (docs/gpu.md section 7, docs/userland.md 7.1):
 #   libvulkan_freedreno.dylib   Mesa's Turnip (external/mesa-droidvm cecc0e9 + Droid-VM-UniXNU patches/mesa, the list of
@@ -117,6 +117,10 @@ edit('scripts/build-adreno-metal-bridge.py', [
 edit('scripts/build-adreno-metal-plugin.py', [
     ("subprocess.run(['python3', ROOT / 'scripts/gen-turnip-replay.py'], check=True)\n", '',
      "no TurnipReplay.h: it is recorded on a Mac's host simulation, and NativeAdrenoUserTest.h includes it only when it exists"),
+    ("subprocess.run(['python3', ROOT / 'scripts/build-adreno-metal-bridge.py', '--target', BRIDGE_TARGET], check=True)\n",
+     "if not __import__('os').environ.get('METAL_BRIDGE_BUILT'):\n"
+     "    subprocess.run(['python3', ROOT / 'scripts/build-adreno-metal-bridge.py', '--target', BRIDGE_TARGET], check=True)\n",
+     "METAL_BRIDGE_BUILT=1 (build.sh bridge ran, or CI's cache gave the library): the bridge is not built again"),
 ] + ([
     ("'-Wall', '-Wextra', '-Werror',", "'-Wall', '-Wextra', '-Werror', '-Wno-error=unused-but-set-global',",
      "clang 23's -Wunused-but-set-global (gZeroRest), which Xcode's clang does not have, is not an error"),
@@ -220,8 +224,70 @@ turnip() {
   (cd "$R" && python3 scripts/build-turnip-darwin.py --target ios27)
 }
 
+# The Rust bridge alone (the plug-in script builds it too, unless METAL_BRIDGE_BUILT is set)
+bridge() {
+  (cd "$R" && python3 scripts/build-adreno-metal-bridge.py --target ios27)
+}
+
 plugin() {
+  if [ -n "${METAL_BRIDGE_BUILT:-}" ] && [ ! -f "$R/build/adreno-metal-bridge/ios27/libadreno_metal_bridge.a" ]; then
+    echo "metal: METAL_BRIDGE_BUILT is set but there is no $R/build/adreno-metal-bridge/ios27/libadreno_metal_bridge.a" >&2; exit 1
+  fi
   (cd "$R" && python3 scripts/build-adreno-metal-plugin.py --target ios27)
+}
+
+# The keys under which CI (.github/workflows/metal-plugin.yml) keeps the two long builds, encrypted: Turnip's
+# libvulkan_freedreno.dylib and the bridge's libadreno_metal_bridge.a. Run after `stage`; prints turnip=KEY and bridge=KEY,
+# and each key's inputs to stderr (a changed input is a changed line there). A key is the hash of everything its build
+# reads: the staged source trees as built (git tree ids of Mesa's and metal2vulkan's working trees, patches applied), the
+# staged build scripts and data, the crates' Cargo.lock, the tool versions, and the toolchain both link with (Xcode's
+# clang, the SDK, the iOS 27 stubs, scripts/ios, the shim). The frontend, the plug-in source and the plug-in script are in
+# neither: a change there rebuilds only the plug-in.
+keys() {
+  local sha=(sha256sum) idx=$W/.key-index tool turnip bridge
+  command -v sha256sum >/dev/null 2>&1 || sha=(shasum -a 256)
+  # every file under the given paths (relative to $1), by name and content
+  files() { (cd "$1" && shift && find "$@" -type f ! -path '*/.git/*' -print0 | LC_ALL=C sort -z | xargs -0 "${sha[@]}") | "${sha[@]}" | cut -c1-64; }
+  # the git tree of a working tree as it is (tracked and untracked files, ignored ones left out), without touching its index
+  worktree() { rm -f "$idx"; GIT_INDEX_FILE=$idx git -C "$1" add -A .; GIT_INDEX_FILE=$idx git -C "$1" write-tree; rm -f "$idx"; }
+  ver() { "$@" 2>&1 | head -3 | tr '\n' ' ' || true; }
+  tool=$W/cache-inputs-toolchain.txt turnip=$W/cache-inputs-turnip.txt bridge=$W/cache-inputs-bridge.txt
+  {
+    echo "host $(uname -sm)"
+    echo "clang $(ver "$IOS_CLANG" --version)"
+    echo "sdk $IOS_SDK_VERSION target $IOS_TARGET"
+    if [ "$IOS_HOST" = Darwin ]; then echo "xcode $(ver xcodebuild -version)"; fi
+    echo "scripts/ios+shim $(files "$ROOT" scripts/ios userland/metal/shim)"
+    if [ -d "$IOS_TBD" ]; then echo "stubs $(files "$IOS_TBD" .)"; else echo "stubs none"; fi
+  } > "$tool"
+  {
+    cat "$tool"
+    echo "mesa HEAD $(git -C "$R/.cache/mesa-work" rev-parse HEAD) tree $(worktree "$R/.cache/mesa-work")"
+    echo "scripts+abi $(files "$R" scripts/build-turnip-darwin.py scripts/mesa_patch_identity.py scripts/macho-weak-self-binds.py scripts/data/adreno-compiler-inputs.json drivers/Adreno740)"
+    local p=$R/.cache/mesa-tools/bin:$R/.cache/mesa-venv/bin:$PATH
+    echo "meson $(PATH=$p ver meson --version)"
+    echo "glslang $(ver glslangValidator --version)"
+    echo "bison $(PATH=$p ver bison --version)"
+    echo "flex $(ver flex --version)"
+    echo "mako $(ver python3 -c 'import mako; print(mako.__version__)')"
+  } > "$turnip"
+  # The bridge script applies the recorded patches and writes the manifest; the lock file is made now, so the build uses
+  # the very crates the key names.
+  (cd "$R" && python3 scripts/build-adreno-metal-bridge.py --target ios27 --manifest-only) >/dev/null
+  cargo +1.98.0 generate-lockfile -q --manifest-path "$R/build/adreno-metal-bridge/Cargo.toml"
+  {
+    cat "$tool"
+    echo "metal2vulkan HEAD $(git -C "$R/.cache/gpu-reference/metal2vulkan" rev-parse HEAD) tree $(worktree "$R/.cache/gpu-reference/metal2vulkan")"
+    echo "scripts+bridge $(files "$R" scripts/build-adreno-metal-bridge.py scripts/data/gpu-metal-vulkan-inputs.json drivers/AdrenoMetal/bridge drivers/AdrenoMetal/shaders/scanout_convert.ll patches/metal2vulkan)"
+    echo "Cargo.toml+lock $(files "$R/build/adreno-metal-bridge" Cargo.toml Cargo.lock)"
+    echo "rustc $(ver rustc +1.98.0 -vV)"
+    echo "cargo $(ver cargo +1.98.0 -V)"
+    echo "llvm-as $(ver llvm-as --version)"
+    echo "ar $(ver "$AR" --version)"
+  } > "$bridge"
+  for f in "$turnip" "$bridge"; do sed "s/^/metal: key input $(basename "$f" .txt | sed 's/cache-inputs-//'): /" "$f" >&2; done
+  echo "turnip=$("${sha[@]}" < "$turnip" | cut -c1-64)"
+  echo "bridge=$("${sha[@]}" < "$bridge" | cut -c1-64)"
 }
 
 finish() {
@@ -306,9 +372,11 @@ say "SDK $IOS_SDK_VERSION ($IOS_SDK); stubs $([ -f "$IOS_TBD/usr/lib/libSystem.B
 case "${1:-all}" in
   stage) stage ;;
   turnip) turnip ;;
+  bridge) bridge ;;
   plugin) plugin ;;
   finish) finish; addon ;;
   addon) addon ;;
+  keys) keys ;;
   all) stage; turnip; plugin; finish; addon ;;
   *) sed -n '2,6p' "$0"; exit 2 ;;
 esac
