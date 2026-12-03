@@ -140,6 +140,30 @@ edit('drivers/AdrenoMetal/NativeBridgeMetalFrontend.mm', [
      "- (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(MTLCommandQueueDescriptor *)d {(void)d;return [(id<MTLDevice>)self newCommandQueue];}\n",
      "newCommandQueueWithDescriptor: (OpenGL ES: AppleMetalGLRenderer's context queue)"),
 ])
+# OpenGL ES (03/12, GL Probe v7): the context is made, but every framebuffer was GL_FRAMEBUFFER_UNSUPPORTED. GLDFramebufferRec::updateState
+# sums its colour attachments' bits per pixel and refuses them above [device maxFramebufferStorageBits]; the inherited _MTLDevice one is 0.
+# 1024 = eight RGBA32 attachments: this GPU has no tile memory budget of its own. And the renderer reads -[MTLTexture swizzleKey] (four
+# MTLTextureSwizzle bytes, red lowest): answerMissing's 0 is "all channels zero". Identity is 0x05040302; a swizzled view keeps its own.
+edit('drivers/AdrenoMetal/NativeBridgeMetalFrontend.mm', [
+    ("- (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(MTLCommandQueueDescriptor *)d {(void)d;return [(id<MTLDevice>)self newCommandQueue];}\n",
+     "- (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(MTLCommandQueueDescriptor *)d {(void)d;return [(id<MTLDevice>)self newCommandQueue];}\n"
+     "- (NSUInteger)maxFramebufferStorageBits {return 1024;}\n",
+     "maxFramebufferStorageBits (OpenGL ES: AppleMetalGLRenderer's framebuffer completeness)"),
+    ("@property(nonatomic) BOOL counted;   // its surface counted in use (countUse)\n",
+     "@property(nonatomic) BOOL counted;   // its surface counted in use (countUse)\n"
+     "@property(nonatomic) uint32_t swizzleChannels;   // a swizzled view's MTLTextureSwizzleChannels bytes; 0: identity\n",
+     "NBTexture keeps a view's swizzle"),
+    (" return [self view:nmb_texture_new_view_swizzle(_handle,format,type,l,s,channels)];\n",
+     " NBTexture *view=(NBTexture *)[self view:nmb_texture_new_view_swizzle(_handle,format,type,l,s,channels)];\n"
+     " view.swizzleChannels=channels;return (id<MTLTexture>)view;\n",
+     "a swizzled view records its swizzle"),
+    ("// WebKit's WebGPU makes these for a texture view's swizzle (and to read a depth/stencil texture's one aspect).\n",
+     "- (NSUInteger)swizzleKey {return _swizzleChannels?_swizzleChannels:0x05040302u;}\n"
+     "- (MTLTextureSwizzleChannels)swizzle {const uint32_t k=_swizzleChannels?_swizzleChannels:0x05040302u;\n"
+     " return MTLTextureSwizzleChannelsMake((MTLTextureSwizzle)(k&0xff),(MTLTextureSwizzle)(k>>8&0xff),(MTLTextureSwizzle)(k>>16&0xff),(MTLTextureSwizzle)(k>>24));}\n"
+     "// WebKit's WebGPU makes these for a texture view's swizzle (and to read a depth/stencil texture's one aspect).\n",
+     "-[NBTexture swizzleKey]/swizzle (OpenGL ES: AppleMetalGLRenderer reads the key; answerMissing's 0 zeroes every channel)"),
+])
 # The plug-in's shared cache addresses: upstream's are the iPad17,3 24A446 cache's.
 plugin = root / 'drivers/AdrenoMetal/NativeAdrenoMetalPlugin.mm'
 text = plugin.read_text()
