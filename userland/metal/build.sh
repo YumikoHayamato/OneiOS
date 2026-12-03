@@ -162,6 +162,27 @@ edit('drivers/AdrenoMetal/NativeBridgeMetalFrontend.mm', [
      "// WebKit's WebGPU makes these for a texture view's swizzle (and to read a depth/stencil texture's one aspect).\n",
      "-[NBTexture swizzleKey]/swizzle (OpenGL ES: AppleMetalGLRenderer reads the key; answerMissing's 0 zeroes every channel)"),
 ])
+# OpenGL ES (03/12, GL Probe v7 run-v17): offscreen draws read back right, Delta's game view stays black. The renderer begins its
+# passes with MTLStoreActionUnknown and decides at the end (setColorStoreAction:atIndex: ...), which the frontend lacked: the pass
+# went to the translator as "unknown". Here an unknown store is Store (StoreAndMultisampleResolve with a resolve texture): always
+# right, at worst a store a later "don't care" would have spared; the deferred calls are then no-ops. setProvokingVertexMode: is
+# GL's last-vertex flat shading (Metal's default is the first): no-op, only flat-shaded colours can differ.
+edit('drivers/AdrenoMetal/NativeBridgeMetalFrontend.mm', [
+    ("out.load=a.loadAction;out.store=a.storeAction;",
+     "out.load=a.loadAction;out.store=a.storeAction!=MTLStoreActionUnknown?a.storeAction:"
+     "(a.resolveTexture?MTLStoreActionStoreAndMultisampleResolve:MTLStoreActionStore);",
+     "an unknown store action is Store (OpenGL ES: AppleMetalGLRenderer decides its stores at the pass's end)"),
+    ("@implementation NBRenderEncoder\n",
+     "@implementation NBRenderEncoder\n"
+     "- (void)setColorStoreAction:(MTLStoreAction)action atIndex:(NSUInteger)index {(void)action;(void)index;}\n"
+     "- (void)setDepthStoreAction:(MTLStoreAction)action {(void)action;}\n"
+     "- (void)setStencilStoreAction:(MTLStoreAction)action {(void)action;}\n"
+     "- (void)setColorStoreActionOptions:(MTLStoreActionOptions)options atIndex:(NSUInteger)index {(void)options;(void)index;}\n"
+     "- (void)setDepthStoreActionOptions:(MTLStoreActionOptions)options {(void)options;}\n"
+     "- (void)setStencilStoreActionOptions:(MTLStoreActionOptions)options {(void)options;}\n"
+     "- (void)setProvokingVertexMode:(NSUInteger)mode {(void)mode;}\n",
+     "NBRenderEncoder: the deferred store actions and setProvokingVertexMode: (OpenGL ES)"),
+])
 # The plug-in's shared cache addresses: upstream's are the iPad17,3 24A446 cache's.
 plugin = root / 'drivers/AdrenoMetal/NativeAdrenoMetalPlugin.mm'
 text = plugin.read_text()

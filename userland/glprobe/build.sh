@@ -14,7 +14,7 @@ ID=com.oneios.glprobe
 rm -rf "$APP"; mkdir -p "$APP"
 "$IOS_DIR/ios-clang" -target "$TARGET" -fobjc-arc -O2 -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations \
   -DGLES_SILENCE_DEPRECATION "$HERE/main.m" \
-  -framework Foundation -framework UIKit -framework Metal -framework OpenGLES -framework IOKit -o "$APP/GLProbe"
+  -framework Foundation -framework UIKit -framework Metal -framework OpenGLES -framework GLKit -framework QuartzCore -framework IOKit -o "$APP/GLProbe"
 sed "s/@SDK_VERSION@/$IOS_SDK_VERSION/g" "$HERE/Info.plist" > "$APP/Info.plist"
 printf 'APPL????' > "$APP/PkgInfo"
 ENT=$OUT/.ent.plist

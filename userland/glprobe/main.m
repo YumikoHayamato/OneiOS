@@ -275,9 +275,130 @@ static void probe_pixel_formats(void) {
   }
 }
 
+// v8: the on-screen path (Delta: the game view stays black although an offscreen draw reads back right). A CAEAGLLayer
+// view (what GLKView and Delta's game view sit on): renderbufferStorage:fromDrawable:, a clear plus a drawn triangle
+// (a shader program: the renderer's pipeline path), read back, then presentRenderbuffer:; a few frames from a display
+// link, each one's GL error logged. The square should show magenta with a green triangle, top right.
+#import <QuartzCore/QuartzCore.h>
+#import <GLKit/GLKit.h>
+@interface EAGLView : UIView
+@end
+@implementation EAGLView
++ (Class)layerClass { return [CAEAGLLayer class]; }
+@end
+static GLuint compile(GLenum kind, const char *src) {
+  GLuint s = glCreateShader(kind); glShaderSource(s, 1, &src, NULL); glCompileShader(s);
+  GLint ok = 0; glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+  if (!ok) { char log[512] = {0}; glGetShaderInfoLog(s, sizeof log, NULL, log); say(@"  shader %s: not compiled: %s", kind == GL_VERTEX_SHADER ? "vertex" : "fragment", log); }
+  return s;
+}
+@interface OnScreen : NSObject
+@property(nonatomic, strong) EAGLContext *context;
+@property(nonatomic, strong) EAGLView *view;
+@property(nonatomic, strong) CADisplayLink *link;
+@property(nonatomic) GLuint fb, rb, program;
+@property(nonatomic) int frames;
+@end
+@implementation OnScreen
+- (void)startIn:(UIView *)parent {
+  say(@"== 6. on screen (v8): CAEAGLLayer");
+  self.view = [[EAGLView alloc] initWithFrame:CGRectMake(parent.bounds.size.width - 170, 70, 150, 150)];
+  self.view.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+  [parent addSubview:self.view];
+  CAEAGLLayer *layer = (CAEAGLLayer *)self.view.layer;
+  layer.opaque = YES; layer.contentsScale = UIScreen.mainScreen.scale;
+  layer.drawableProperties = @{kEAGLDrawablePropertyRetainedBacking: @NO, kEAGLDrawablePropertyColorFormat: kEAGLColorFormatRGBA8};
+  self.context = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2];
+  if (!self.context || ![EAGLContext setCurrentContext:self.context]) { say(@"on screen: no ES 2 context"); return; }
+  GLuint fb, rb; glGenFramebuffers(1, &fb); glBindFramebuffer(GL_FRAMEBUFFER, fb);
+  glGenRenderbuffers(1, &rb); glBindRenderbuffer(GL_RENDERBUFFER, rb);
+  BOOL stored = [self.context renderbufferStorage:GL_RENDERBUFFER fromDrawable:layer];
+  GLint w = 0, h = 0, fmt = 0;
+  glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &w);
+  glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &h);
+  glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_INTERNAL_FORMAT, &fmt);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
+  say(@"renderbufferStorage:fromDrawable: %@, %dx%d format 0x%04x, framebuffer 0x%04x, error 0x%04x", stored ? @"yes" : @"NO", w, h, fmt,
+      glCheckFramebufferStatus(GL_FRAMEBUFFER), glGetError());
+  self.fb = fb; self.rb = rb;
+  GLuint p = glCreateProgram();
+  glAttachShader(p, compile(GL_VERTEX_SHADER, "attribute vec2 pos; void main() { gl_Position = vec4(pos, 0.0, 1.0); }"));
+  glAttachShader(p, compile(GL_FRAGMENT_SHADER, "precision mediump float; void main() { gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }"));
+  glBindAttribLocation(p, 0, "pos"); glLinkProgram(p);
+  GLint linked = 0; glGetProgramiv(p, GL_LINK_STATUS, &linked);
+  say(@"program: %@, error 0x%04x", linked ? @"linked" : @"NOT linked", glGetError());
+  self.program = p;
+  [self frame:YES];
+  self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)];
+  [self.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
+- (void)frame:(BOOL)report {
+  [EAGLContext setCurrentContext:self.context];
+  glBindFramebuffer(GL_FRAMEBUFFER, self.fb); glBindRenderbuffer(GL_RENDERBUFFER, self.rb);
+  GLint w = 0, h = 0;
+  glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &w);
+  glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &h);
+  glViewport(0, 0, w, h);
+  glClearColor(1, 0, 1, 1); glClear(GL_COLOR_BUFFER_BIT);
+  static const GLfloat tri[] = {-0.6f, -0.6f, 0.6f, -0.6f, 0.0f, 0.6f};
+  glUseProgram(self.program);
+  glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, tri); glEnableVertexAttribArray(0);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  GLenum drawn = glGetError();
+  if (report) {
+    GLubyte corner[4] = {0}, middle[4] = {0};
+    glReadPixels(2, 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, corner);
+    glReadPixels(w / 2, h / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, middle);
+    say(@"frame 0: draw error 0x%04x; read back corner %d %d %d %d (want 255 0 255 255), middle %d %d %d %d (want 0 255 0 255)",
+        drawn, corner[0], corner[1], corner[2], corner[3], middle[0], middle[1], middle[2], middle[3]);
+  }
+  BOOL presented = [self.context presentRenderbuffer:GL_RENDERBUFFER];
+  GLenum after = glGetError();
+  if (report || !presented || after || drawn) say(@"frame %d: presentRenderbuffer %@, error after 0x%04x (draw 0x%04x)", self.frames, presented ? @"yes" : @"NO", after, drawn);
+  self.frames++;
+}
+- (void)tick {
+  [self frame:NO];
+  if (self.frames == 120) { say(@"on screen: 120 frames presented; is the square magenta with a green triangle?"); [self.link invalidate]; }
+}
+@end
+
+// v8: GLKView, the class GLKit games and many emulators draw in (its own framebuffer from the layer, display)
+@interface GLKProbe : NSObject <GLKViewDelegate>
+@property(nonatomic) int draws;
+@end
+@implementation GLKProbe
+- (void)glkView:(GLKView *)view drawInRect:(CGRect)rect {
+  glClearColor(0, 0.5f, 1, 1); glClear(GL_COLOR_BUFFER_BIT);
+  if (self.draws++ == 0) {
+    GLubyte px[4] = {0}; glReadPixels(4, 4, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    say(@"GLKView: drawInRect %dx%d, framebuffer 0x%04x, read back %d %d %d %d (want 0 127 255 255), error 0x%04x", (int)view.drawableWidth,
+        (int)view.drawableHeight, glCheckFramebufferStatus(GL_FRAMEBUFFER), px[0], px[1], px[2], px[3], glGetError());
+  }
+}
+@end
+static OnScreen *gOnScreen;
+static GLKProbe *gGLK;
+
 @interface ProbeVC : UIViewController
 @end
 @implementation ProbeVC
+- (void)viewDidAppear:(BOOL)animated {
+  [super viewDidAppear:animated];
+  if (gOnScreen) return;
+  gOnScreen = [OnScreen new];
+  [gOnScreen startIn:self.view];
+  say(@"== 7. GLKView (v8)");
+  EAGLContext *c = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2];
+  GLKView *v = [[GLKView alloc] initWithFrame:CGRectMake(self.view.bounds.size.width - 170, 230, 150, 150) context:c];
+  v.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+  gGLK = [GLKProbe new]; v.delegate = gGLK;
+  [self.view addSubview:v];
+  [v display];
+  say(@"GLKView: display done (%d draw(s)); the square below the first should be sky blue", gGLK.draws);
+  UITextView *t = self.view.subviews.firstObject;
+  if ([t isKindOfClass:[UITextView class]]) t.text = gReport;
+}
 - (void)viewDidLoad {
   [super viewDidLoad];
   self.view.backgroundColor = UIColor.systemBackgroundColor;
