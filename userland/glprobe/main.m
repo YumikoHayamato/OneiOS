@@ -76,6 +76,63 @@ static id queue_with_descriptor(id self, SEL cmd, id desc) {
   (void)cmd; (void)desc;
   return ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("newCommandQueue"));
 }
+// v9: GL shaders (anything drawn with a program: the v8 triangle, Delta's quad) reach Metal as
+// -[MTLDevice newFunctionWithGLESIR:inputsDescription:functionType:], which the plug-in does not implement: the
+// inherited _MTLDevice one (_newFunctionWithGLIR) sends the GL IR to the compiler. Each call is logged here (where the
+// IMP lives, the IR's size and first bytes, the inputs description, what came back), and the first few IRs are saved
+// next to the report (glprobe-ir-N.bin / .txt) to see their format. Pipeline creation is logged the same way.
+#import <dlfcn.h>
+static id (*gOrigGLESIR)(id, SEL, id, id, NSUInteger);
+static id (*gOrigPipeline)(id, SEL, id, NSUInteger, id *, NSError **);
+static int gIRCount;
+static NSString *where(IMP imp) {
+  Dl_info info; if (!imp || !dladdr((void *)imp, &info)) return @"?";
+  return [NSString stringWithFormat:@"%s", info.dli_fname ? strrchr(info.dli_fname, '/') + 1 : "?"];
+}
+static NSString *head(NSData *d) {
+  NSMutableString *s = [NSMutableString string]; const uint8_t *b = d.bytes;
+  for (NSUInteger i = 0; i < MIN(d.length, (NSUInteger)24); i++) [s appendFormat:@"%02x", b[i]];
+  return s;
+}
+static id log_glesir(id self, SEL cmd, id ir, id inputs, NSUInteger type) {
+  int n = gIRCount++;
+  NSData *data = [ir isKindOfClass:[NSData class]] ? ir : nil;
+  id fn = gOrigGLESIR ? gOrigGLESIR(self, cmd, ir, inputs, type) : nil;
+  if (n < 12) {
+    say(@"  GLESIR #%d: type %lu, IR %@ %lu bytes head %@, inputs %@; returned %@", n, (unsigned long)type, NSStringFromClass([ir class]),
+        (unsigned long)data.length, head(data), NSStringFromClass([inputs class]), fn ? NSStringFromClass([fn class]) : @"nil");
+    if (n < 6) {
+      NSString *base = [NSString stringWithFormat:@"/private/var/mobile/Library/Logs/glprobe-ir-%d", n];
+      [data writeToFile:[base stringByAppendingString:@".bin"] atomically:YES];
+      [[NSString stringWithFormat:@"type %lu\ninputs %@\nreturned %@\n", (unsigned long)type, inputs, fn]
+          writeToFile:[base stringByAppendingString:@".txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+  }
+  return fn;
+}
+static id log_pipeline(id self, SEL cmd, id desc, NSUInteger options, id *reflection, NSError **error) {
+  NSError *e = nil;
+  id p = gOrigPipeline ? gOrigPipeline(self, cmd, desc, options, reflection, error ? error : &e) : nil;
+  if (!p) say(@"  pipeline refused: %@ (vertex %@, fragment %@)", (error ? *error : e), [desc valueForKey:@"vertexFunction"], [desc valueForKey:@"fragmentFunction"]);
+  return p;
+}
+static void hook_gl_shaders(Class dc) {
+  if (!dc) return;
+  SEL s = sel_registerName("newFunctionWithGLESIR:inputsDescription:functionType:");
+  Method m = class_getInstanceMethod(dc, s);
+  say(@"newFunctionWithGLESIR: %@ (in %@)", m ? @"answered" : @"NOT answered", m ? where(method_getImplementation(m)) : @"-");
+  if (m) {
+    gOrigGLESIR = (id (*)(id, SEL, id, id, NSUInteger))method_getImplementation(m);
+    if (!class_addMethod(dc, s, (IMP)log_glesir, method_getTypeEncoding(m))) method_setImplementation(m, (IMP)log_glesir);
+  }
+  SEL p = sel_registerName("newRenderPipelineStateWithDescriptor:options:reflection:error:");
+  Method pm = class_getInstanceMethod(dc, p);
+  say(@"newRenderPipelineStateWithDescriptor:options:reflection:error: in %@", pm ? where(method_getImplementation(pm)) : @"-");
+  if (pm) {
+    gOrigPipeline = (id (*)(id, SEL, id, NSUInteger, id *, NSError **))method_getImplementation(pm);
+    if (!class_addMethod(dc, p, (IMP)log_pipeline, method_getTypeEncoding(pm))) method_setImplementation(pm, (IMP)log_pipeline);
+  }
+}
 static void patch_plugin(void) {
   say(@"== 0. the plug-in, patched here (v6)");
   gMissing = [NSMutableSet set];
@@ -91,6 +148,7 @@ static void patch_plugin(void) {
   BOOL added = dc && class_addMethod(dc, q, (IMP)queue_with_descriptor, "@@:@");
   say(@"%@ newCommandQueueWithDescriptor: %@%@", devClass, added ? @"added (newCommandQueue)" : @"its own already (the plug-in has the fix)",
       inherited ? @", over an inherited one" : @"");
+  hook_gl_shaders(dc);
 }
 
 static void probe_iokit(void) {
@@ -386,6 +444,16 @@ static GLKProbe *gGLK;
 - (void)viewDidAppear:(BOOL)animated {
   [super viewDidAppear:animated];
   if (gOnScreen) return;
+  // v9: the frameworks' stderr during the on-screen draws too (the compiler's and the plug-in's refusals), shown 3 s later
+  NSString *errPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"glprobe-stderr2.txt"];
+  int saved = dup(STDERR_FILENO);
+  FILE *f = freopen(errPath.fileSystemRepresentation, "w", stderr);
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    fflush(stderr);
+    if (f && saved >= 0) { dup2(saved, STDERR_FILENO); close(saved); }
+    NSString *errs = [NSString stringWithContentsOfFile:errPath encoding:NSUTF8StringEncoding error:nil];
+    say(@"== stderr during 6 and 7\n%@", errs.length ? errs : @"(nothing)");
+  });
   gOnScreen = [OnScreen new];
   [gOnScreen startIn:self.view];
   say(@"== 7. GLKView (v8)");
