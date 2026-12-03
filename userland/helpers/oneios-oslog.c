@@ -255,10 +255,10 @@ static int set_rule(struct rules *r, const char *key, const char *value) {
 
 // The built-in rules: those of the shipped oslog.conf.
 static const char *builtin[] = {
-  "level=error", "proc=launchd", "proc=runningboardd", "proc=amfid", "proc=ReportCrash",
+  "level=error", "proc=launchd", "proc=runningboardd", "proc=amfid", "proc=ReportCrash", "proc=kernel", "proc=SpringBoard",
   "sender=FrontBoard", "sender=FrontBoardServices", "sender=dyld",
   "subsystem=com.apple.runningboard", "subsystem=com.apple.FrontBoard",
-  "apps=1", "scan=1", "console=match", NULL,
+  "apps=1", "scan=1", "match=discord", "console=match", NULL,
 };
 
 static void defaults(struct rules *r) {
@@ -712,6 +712,9 @@ static const char *candidate_names[CANDIDATES] = {
   "3: the byte at +169"};
 static int level_source = -1;   // the candidate the self-test chose; -1: not known
 static int selftest_done, selftest_seen[2], selftest_value[2][CANDIDATES], selftest_sent;
+static uint8_t selftest_raw[2][40];          // the message's bytes 144..183 (oversize_id to the end)
+static uint32_t selftest_type[2];
+static uint64_t selftest_trace[2];
 static time_t selftest_at;
 static os_log_t selftest_log;
 
@@ -751,6 +754,9 @@ static void selftest_entry(const struct os_entry *e, const char *text) {
   if (which < 0) return;
   selftest_seen[which] = 1;
   for (int c = 0; c < CANDIDATES; c++) selftest_value[which][c] = candidate(c, e);
+  memcpy(selftest_raw[which], (const uint8_t *)&e->u.log + 144, sizeof selftest_raw[which]);
+  selftest_type[which] = e->type;
+  selftest_trace[which] = e->u.log.c.trace_id;
   if (!selftest_seen[0] || !selftest_seen[1]) return;
   selftest_done = 1;
   for (int c = 0; c < CANDIDATES && level_source < 0; c++)
@@ -759,6 +765,12 @@ static void selftest_entry(const struct os_entry *e, const char *text) {
   snprintf(values, sizeof values, "default/error read at 0..3: 0x%02x/0x%02x, 0x%02x/0x%02x, 0x%02x/0x%02x, 0x%02x/0x%02x",
            selftest_value[0][0], selftest_value[1][0], selftest_value[0][1], selftest_value[1][1], selftest_value[0][2],
            selftest_value[1][2], selftest_value[0][3], selftest_value[1][3]);
+  for (int w = 0; w < 2; w++) {     // the raw bytes, to read the level off this log should no candidate fit
+    char hex[3 * sizeof selftest_raw[w] + 1];
+    for (size_t b = 0; b < sizeof selftest_raw[w]; b++) snprintf(hex + 3 * b, 4, "%02x ", selftest_raw[w][b]);
+    say("self-test %s line: entry type 0x%04x, trace id 0x%016llx, message bytes 144..183: %s", w ? "error" : "default",
+        selftest_type[w], (unsigned long long)selftest_trace[w], hex);
+  }
   if (level_source >= 0) {
     say("self-test: the level is %s (%s)", candidate_names[level_source], values);
     console_say("ONEIOS-OSLOG self-test ok: levels known (%s); log %s", candidate_names[level_source], out_path);

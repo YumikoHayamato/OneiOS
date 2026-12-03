@@ -33,17 +33,19 @@ What: a root service that asks diagnosticd for the live stream of every process 
 
 - **Filter** `oslog.conf` (shipped beside the helper; the guest reads `/private/var/ngpu/etc/oslog.conf`, read again
   when it changes; without it the same rules are built in): `level=error` for every process; every line of launchd,
-  runningboardd, amfid, ReportCrash, of FrontBoard and dyld in any process; `apps=1`: the bundle id, name and
-  executable of every app in Yumi Installer's records (`/private/var/oneios/yumi-installer/installed`, read again
-  when it changes) and every line of the app's own process; `match=`, `drop=`, `info=1`/`debug=1`, `console=`. The
-  head of `oneios-oslog.c` lists every key.
+  runningboardd, amfid, ReportCrash, the kernel and SpringBoard, of FrontBoard and dyld in any process; `apps=1`: the
+  bundle id, name and executable of every app in Yumi Installer's records (`/private/var/oneios/yumi-installer/installed`,
+  read again when it changes) and every line of the app's own process; `match=discord` (2026-12-03's case, also when
+  the bundle id is `<private>`); `match=`, `drop=`, `info=1`/`debug=1`, `console=`. The head of `oneios-oslog.c` lists
+  every key.
 - **Output** `/private/var/oneios/log/syslog.log`, written once a second (an app line at once), fsync every 5 s,
   rotated to `syslog.log.1` at 20 MB (40 MB at most). App lines also go to the console (`oslog: ...`, at most 20 a
   second; the rest is counted). Status (start, the stream's events, the self-test, counts every 10 minutes) in
   `log/oslog.log`; `ONEIOS-OSLOG ...` lines on the console at start and on failures.
 - **Levels:** the entry's level byte is found at start by a self-test (one default and one error line of its own);
   the status says which place won, or that the levels are `?` (then `level=` keeps nothing; the other rules still
-  work; `level_byte=N` in the filter forces one of the four places the status line prints).
+  work; `level_byte=N` in the filter forces one of the four places the status line prints; the status also dumps
+  both self-test lines' raw bytes, to read the place off it if none of the four fits).
 - **Cost:** no info/debug lines unless asked; the filter takes well under a microsecond an entry on the PC
   (200,000 entries in 0.13 s with the writing); diagnosticd does the decoding work for every process while the
   stream is open, so the service is for debugging sessions (`enable=0` in the filter stops the stream).
