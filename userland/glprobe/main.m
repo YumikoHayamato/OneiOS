@@ -82,7 +82,7 @@ static id queue_with_descriptor(id self, SEL cmd, id desc) {
 // IMP lives, the IR's size and first bytes, the inputs description, what came back), and the first few IRs are saved
 // next to the report (glprobe-ir-N.bin / .txt) to see their format. Pipeline creation is logged the same way.
 #import <dlfcn.h>
-static id (*gOrigGLESIR)(id, SEL, id, id, NSUInteger);
+static id (*gOrigGLESIR)(id, SEL, const void *, id, NSUInteger);
 static id (*gOrigPipeline)(id, SEL, id, NSUInteger, id *, NSError **);
 static int gIRCount;
 static NSString *where(IMP imp) {
@@ -94,19 +94,28 @@ static NSString *head(NSData *d) {
   for (NSUInteger i = 0; i < MIN(d.length, (NSUInteger)24); i++) [s appendFormat:@"%02x", b[i]];
   return s;
 }
-static id log_glesir(id self, SEL cmd, id ir, id inputs, NSUInteger type) {
+// v10: the IR is NOT an object (v9 crashed messaging it): Apple's _newFunctionWithGLIR reads a uint32 length at the
+// pointer and hashes length + 4 bytes; the inputs description is a dispatch_data. The function it returns is Apple's
+// _MTLFunctionInternal over MTLLibraryDataWithGLIR, which the plug-in's pipeline creation refuses ("foreign function").
+static id log_glesir(id self, SEL cmd, const void *ir, id inputs, NSUInteger type) {
   int n = gIRCount++;
-  NSData *data = [ir isKindOfClass:[NSData class]] ? ir : nil;
+  uint32_t len = ir ? *(const uint32_t *)ir : 0;
+  NSData *data = ir ? [NSData dataWithBytes:ir length:(NSUInteger)len + 4] : nil;
+  size_t inLen = inputs ? dispatch_data_get_size((dispatch_data_t)inputs) : 0;
   id fn = gOrigGLESIR ? gOrigGLESIR(self, cmd, ir, inputs, type) : nil;
-  if (n < 12) {
-    say(@"  GLESIR #%d: type %lu, IR %@ %lu bytes head %@, inputs %@; returned %@", n, (unsigned long)type, NSStringFromClass([ir class]),
-        (unsigned long)data.length, head(data), NSStringFromClass([inputs class]), fn ? NSStringFromClass([fn class]) : @"nil");
-    if (n < 6) {
-      NSString *base = [NSString stringWithFormat:@"/private/var/mobile/Library/Logs/glprobe-ir-%d", n];
-      [data writeToFile:[base stringByAppendingString:@".bin"] atomically:YES];
-      [[NSString stringWithFormat:@"type %lu\ninputs %@\nreturned %@\n", (unsigned long)type, inputs, fn]
-          writeToFile:[base stringByAppendingString:@".txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+  if (n < 12)
+    say(@"  GLESIR #%d: type %lu, IR %u bytes, head %@, inputs %zu bytes; returned %@", n, (unsigned long)type, len,
+        head([data subdataWithRange:NSMakeRange(4, MIN((NSUInteger)len, (NSUInteger)24))]), inLen, fn ? NSStringFromClass([fn class]) : @"nil");
+  if (n < 6) {
+    NSString *base = [NSString stringWithFormat:@"/private/var/mobile/Library/Logs/glprobe-ir-%d", n];
+    [data writeToFile:[base stringByAppendingString:@".bin"] atomically:YES];
+    if (inputs) {
+      NSMutableData *in = [NSMutableData data];
+      dispatch_data_apply((dispatch_data_t)inputs, ^bool(dispatch_data_t r, size_t o, const void *buf, size_t sz) { (void)r; (void)o; [in appendBytes:buf length:sz]; return true; });
+      [in writeToFile:[base stringByAppendingString:@".inputs"] atomically:YES];
     }
+    [[NSString stringWithFormat:@"type %lu\nIR %u bytes\ninputs %zu bytes\nreturned %@\n", (unsigned long)type, len, inLen, fn]
+        writeToFile:[base stringByAppendingString:@".txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
   }
   return fn;
 }
@@ -122,7 +131,7 @@ static void hook_gl_shaders(Class dc) {
   Method m = class_getInstanceMethod(dc, s);
   say(@"newFunctionWithGLESIR: %@ (in %@)", m ? @"answered" : @"NOT answered", m ? where(method_getImplementation(m)) : @"-");
   if (m) {
-    gOrigGLESIR = (id (*)(id, SEL, id, id, NSUInteger))method_getImplementation(m);
+    gOrigGLESIR = (id (*)(id, SEL, const void *, id, NSUInteger))method_getImplementation(m);
     if (!class_addMethod(dc, s, (IMP)log_glesir, method_getTypeEncoding(m))) method_setImplementation(m, (IMP)log_glesir);
   }
   SEL p = sel_registerName("newRenderPipelineStateWithDescriptor:options:reflection:error:");
