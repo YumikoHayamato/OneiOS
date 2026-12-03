@@ -377,12 +377,12 @@ check 'the usage names --identity-groups and --display-corner-radius, not --iden
 # The GPU addon: --gpu-addon FILE, and without the option the kernel's sidecar KERNEL.gpuaddon (an image set's
 # kernel.kc.gpuaddon). An addon is "NGPUADD2", a word, its own size at +16; the option wins over the sidecar; a file
 # that is no addon is refused (status 2) and leaves no Image, as a sidecar too.
-addon() { # addon FILE BYTES: a well-formed empty addon of that size
-  python3 -I -c 'import struct,sys; n=int(sys.argv[2]); open(sys.argv[1],"wb").write(b"NGPUADD2"+struct.pack("<QQ",0,n)+bytes(n-24))' "$1" "$2"
+addon() { # addon FILE SIZE-OCTAL-BYTE BYTES: a well-formed empty addon: the magic, a word, its size (BYTES = N * 256) at +16
+  { printf 'NGPUADD2\000\000\000\000\000\000\000\000\000\'"$2"'\000\000\000\000\000\000'; dd if=/dev/zero bs=1 count=$(($3 - 24)) 2>/dev/null; } > "$1"
 }
 cp "$T/kernel.macho" "$T/side.macho"
-addon "$T/side.macho.gpuaddon" 4096
-addon "$T/named.gpuaddon" 8192
+addon "$T/side.macho.gpuaddon" 020 4096
+addon "$T/named.gpuaddon" 040 8192
 check 'the sidecar: an Image without --gpu-addon takes KERNEL.gpuaddon' sh -c '"$1/xnuloader-crosvm" "$2/side.macho" "$2/side.img" --ram-mib 512 > "$2/side.txt" 2>&1' sh "$B" "$T"
 check 'the sidecar: the layout names it and its size' grep -q "the GPU addon .*/side.macho.gpuaddon (the kernel.s sidecar), 4096 bytes, in /chosen/memory-map GpuAddon" "$T/side.txt"
 tree "$T/side.img.adt" > "$T/side.tree"

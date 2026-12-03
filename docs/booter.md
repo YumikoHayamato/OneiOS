@@ -251,6 +251,18 @@ tree; `docs/native.md` "Flattening the power gap"), and the sound card's with `-
 the card at 00:08.0 on SPI 12, so `--audio-intid 44,8`; vm-boot checks crosvm's map for that slot; the kernel uses the line
 only with `oneios-audio-irq=1`, `docs/hardware.md` section 6, "take18: the control replies by interrupt").
 
+`--gpu-addon FILE` puts a GPU addon (`NGPUADD2`: the Metal plug-in, OneiOS's apps, their services) after the trust
+caches (`/chosen/memory-map` `GpuAddon`). Without the option the tool takes `KERNEL.gpuaddon` when that file is beside
+the kernel, the sidecar of an image set (`kernel.kc.gpuaddon`, as xnuhost reads it), with the same checks and the same
+line, marked `(the kernel's sidecar)`; the option wins (2026-12-03: the installer's sets were made with a loader that
+knew only the sidecar, the take ones with one that knew only the option). `--trust-inbox DIR` (with `--image`; the
+installer's, 2026-11-30): the CDHashes of every `DIR/*.json` (`{"cdhashes": [...]}`, one file an app, what Yumi
+Installer's engine writes to `/private/var/oneios/trust-inbox`) join the owner's trust module beside those of
+`overlay/userland/owner-trust.json` (`runtime/xnuhost/src/imageset.c` `xh_imageset_trustcaches_inbox`): 24 bytes a
+CDHash more in the module, and the apps installed on the phone are trusted from that Image's boot on.
+`make -C runtime/loader android` also builds `build/android/xnuloader-crosvm` (NDK, API 30), the same tool for the
+phone, so that an Image can be made there with the inbox of the Data store (not wired into `vm-boot` yet).
+
 `--media [--media-mib N]` (take18b, 2026-11-26; with `--shared-ram`): the hardware video decoder. `/arm-io/virtio-media-0`
 with `compatible` `oneios,virtio-media-pci` is all of bus 0 of crosvm's ECAM (the kernel's codec archive takes the first
 1af4:1070 function there: crosvm's `--virtio-media kind=decoder`, which crosvm places itself) and carries
