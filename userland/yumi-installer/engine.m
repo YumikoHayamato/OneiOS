@@ -126,6 +126,15 @@ static void say_modes(NSString *what, struct mode_fixes f) {
            : @"");
 }
 
+// At boot, one line a bundle whatever happened, so the log tells "it was 755 already" from "finalize did not run".
+static void say_bundle_modes(NSString *bundle, NSString *exe, struct mode_fixes f) {
+  NSString *was = f.exe_mode < 0 ? @"not found"
+                : [NSString stringWithFormat:@"was %03o%@", f.exe_mode,
+                   (f.exe_mode & 0111) == 0111 ? @"" : @" (not executable: iOS could not start it)"];
+  yi_log("modes of %@: executable %@ %@; set now: %d Mach-O(s) to 0755, %d file(s) to 0644, %d folder(s) to 0755", bundle,
+         exe ?: @"(no CFBundleExecutable)", was, f.machos, f.files, f.dirs);
+}
+
 static NSString *hex_of(const uint8_t *b, int n) {
   NSMutableString *s = [NSMutableString stringWithCapacity:n * 2];
   for (int i = 0; i < n; i++) [s appendFormat:@"%02x", b[i]];
@@ -281,7 +290,7 @@ int yi_finalize(void) {
       for (NSString *dir in @[ @(YI_APPS_ROOT), @"/private/var/oneios/appsview", @"/private/var/staged_system_apps" ]) {
         NSString *bundle = [dir stringByAppendingPathComponent:leaf];
         BOOL is_dir = NO;
-        if ([fm fileExistsAtPath:bundle isDirectory:&is_dir] && is_dir) say_modes(bundle, fix_modes(bundle, exe));
+        if ([fm fileExistsAtPath:bundle isDirectory:&is_dir] && is_dir) say_bundle_modes(bundle, exe, fix_modes(bundle, exe));
       }
     }
     NSArray *pend = [fm contentsOfDirectoryAtPath:@(YI_PENDING) error:nil];

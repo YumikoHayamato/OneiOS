@@ -31,8 +31,8 @@ must equal the app's, which `build.sh` builds into the engine. There is no netwo
    `/Applications` (hosted 0091) and registers it. An arm64 (not arm64e) app runs as a non-platform process (kernel
    patch 0083).
 3. `yumi-installerd finalize` (each boot) sets the same modes on the bundles of the apps already installed (ours and
-   oneios-appreg's two copies; `modes of PATH: ...` when it changed any) and reports whether each pending app is
-   visible yet.
+   oneios-appreg's two copies), with one line each in `log/yumi-installer-finalize.log`
+   (`modes of PATH: executable NAME was 755; set now: ...`), and reports whether each pending app is visible yet.
 
 Not `/var/containers/Bundle/Application`: a bundle placed there by hand, unknown to containermanagerd, is gone at the
 next boot (first on-device run, 2026-12-01).
