@@ -111,7 +111,7 @@ static id log_glesir(id self, SEL cmd, id ir, id inputs, NSUInteger type) {
   return fn;
 }
 static id log_pipeline(id self, SEL cmd, id desc, NSUInteger options, id *reflection, NSError **error) {
-  NSError *e = nil;
+  __autoreleasing NSError *e = nil;
   id p = gOrigPipeline ? gOrigPipeline(self, cmd, desc, options, reflection, error ? error : &e) : nil;
   if (!p) say(@"  pipeline refused: %@ (vertex %@, fragment %@)", (error ? *error : e), [desc valueForKey:@"vertexFunction"], [desc valueForKey:@"fragmentFunction"]);
   return p;
