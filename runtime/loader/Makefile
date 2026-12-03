@@ -47,7 +47,11 @@ build/android/%.o: src/%.c $(HDR)
 	$(ANDROID_CC) $(CFLAGS) -fPIC -c $< -o $@
 build/android/libxnuloader.a: $(SRC:src/%.c=build/android/%.o)
 	$(ANDROID_AR) rcs $@ $^
-android: build/android/libxnuloader.a
+# xnuloader-crosvm for the phone: it builds the native Image on-device at VM launch, so the trust inbox a phone-side
+# installer wrote (xnuloader-crosvm --trust-inbox) is folded in with no PC. bionic carries pthread in libc.
+build/android/xnuloader-crosvm: tools/xnuloader-crosvm.c $(IMAGE_DISKS) build/android/libxnuloader.a
+	$(ANDROID_CC) $(CFLAGS) -fPIC -I../xnuhost/src tools/xnuloader-crosvm.c tools/image_disks.c ../xnuhost/src/imageset.c build/android/libxnuloader.a -o $@
+android: build/android/libxnuloader.a build/android/xnuloader-crosvm
 
 clean:
 	rm -rf build

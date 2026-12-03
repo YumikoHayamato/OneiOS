@@ -78,6 +78,9 @@ void xh_blk_set_verify(struct xh_blk *b, xh_verify *verify);      // blk.c
 // IM4P trust caches and, when overlay/userland/owner-trust.json lists CDHashes, one owner module.
 // malloc'd; { NULL, 0 } with *error set when a file is missing or is not what it should be.
 xl_blob xh_imageset_trustcaches(const xh_imageset *set, const char **error);
+// Like the above, but also folds every *.json in trust_inbox (an on-device installer's per-app CDHash files) into
+// the owner module, so an app installed on the phone is trusted at the next VM restart with no PC. NULL = as above.
+xl_blob xh_imageset_trustcaches_inbox(const xh_imageset *set, const char *trust_inbox, const char **error);
 // The payload of an IM4P ("IM4P", type, description, OCTET STRING): pointer into `data`.
 bool xh_im4p_payload(const uint8_t *data, size_t size, const char type[4], const uint8_t **payload, size_t *length);
 

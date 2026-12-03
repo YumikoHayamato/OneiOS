@@ -374,5 +374,31 @@ check 'the old option --identity-root leaves no Image' sh -c '[ ! -e "$1/refused
 check 'the usage names --identity-groups and --display-corner-radius, not --identity-root' sh -c \
   'grep -q -e --identity-groups "$1" && grep -q -e --display-corner-radius "$1" && ! grep -q -e --identity-root "$1"' sh "$T/oldroot.txt"
 
+# The GPU addon: --gpu-addon FILE, and without the option the kernel's sidecar KERNEL.gpuaddon (an image set's
+# kernel.kc.gpuaddon). An addon is "NGPUADD2", a word, its own size at +16; the option wins over the sidecar; a file
+# that is no addon is refused (status 2) and leaves no Image, as a sidecar too.
+addon() { # addon FILE BYTES: a well-formed empty addon of that size
+  python3 -I -c 'import struct,sys; n=int(sys.argv[2]); open(sys.argv[1],"wb").write(b"NGPUADD2"+struct.pack("<QQ",0,n)+bytes(n-24))' "$1" "$2"
+}
+cp "$T/kernel.macho" "$T/side.macho"
+addon "$T/side.macho.gpuaddon" 4096
+addon "$T/named.gpuaddon" 8192
+check 'the sidecar: an Image without --gpu-addon takes KERNEL.gpuaddon' sh -c '"$1/xnuloader-crosvm" "$2/side.macho" "$2/side.img" --ram-mib 512 > "$2/side.txt" 2>&1' sh "$B" "$T"
+check 'the sidecar: the layout names it and its size' grep -q "the GPU addon .*/side.macho.gpuaddon (the kernel.s sidecar), 4096 bytes, in /chosen/memory-map GpuAddon" "$T/side.txt"
+tree "$T/side.img.adt" > "$T/side.tree"
+check 'the sidecar: /chosen/memory-map has GpuAddon' grep -q 'GpuAddon' "$T/side.tree"
+check 'no sidecar, no option: no GpuAddon in the tree' sh -c '! grep -q GpuAddon "$1"' sh "$T/plain.tree"
+check 'the option wins over the sidecar' sh -c '"$1/xnuloader-crosvm" "$2/side.macho" "$2/side2.img" --ram-mib 512 --gpu-addon "$2/named.gpuaddon" > "$2/side2.txt" 2>&1 && grep -q "named.gpuaddon, 8192 bytes" "$2/side2.txt" && ! grep -q sidecar "$2/side2.txt"' sh "$B" "$T"
+printf 'not an addon, not an addon, not an addon' > "$T/side.macho.gpuaddon"
+rm -f "${T:?}/side3.img" "${T:?}/side3.img.adt"
+"$B/xnuloader-crosvm" "$T/side.macho" "$T/side3.img" --ram-mib 512 > "$T/side3.txt" 2>&1
+check 'a sidecar that is no addon is refused with status 2' [ $? -eq 2 ]
+check 'a sidecar that is no addon is refused with the reason' grep -q 'is not a GPU addon (NGPUADD2' "$T/side3.txt"
+check 'a sidecar that is no addon leaves no Image' sh -c '[ ! -e "$1/side3.img" ] && [ ! -e "$1/side3.img.adt" ]' sh "$T"
+rm -f "${T:?}/side4.img"
+"$B/xnuloader-crosvm" "$T/kernel.macho" "$T/side4.img" --ram-mib 512 --trust-inbox > "$T/side4.txt" 2>&1
+check 'the option --trust-inbox without a folder is the usage (status 2)' [ $? -eq 2 ]
+check 'the usage names --trust-inbox' grep -q -e '--trust-inbox DIR' "$T/side4.txt"
+
 echo "crosvm tool tests: $checks checks, $failed failed"
 [ "$failed" -eq 0 ]

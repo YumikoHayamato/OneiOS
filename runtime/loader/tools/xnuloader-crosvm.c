@@ -66,6 +66,11 @@
 // writes it to /private/var/ngpu/addons and mounts that over /System/Library/Extensions instead of the Data seed's
 // folder (hosted 0031, "oneios-gpu-addon: boot addon: N files"). Without it the seed's plug-in is used, as before.
 // Its CDHashes must be in the image set's overlay/userland/owner-trust.json (the trust caches of --image).
+// Without the option, KERNEL.gpuaddon beside the kernel is taken when it is there (an image set's kernel.kc.gpuaddon).
+// --trust-inbox DIR (with --image): the CDHashes of every DIR/*.json ({"cdhashes": [...]}, what Yumi Installer's engine
+// writes to /private/var/oneios/trust-inbox for each app it installed) join the owner's trust module beside
+// overlay/userland/owner-trust.json's, so an app installed on the phone is trusted from this Image's boot on (kernel
+// 0093 runs the arm64 ones as non-platform; 0094 trusts a new one until then).
 // --prime-list FILE: the Metal plug-in's shader priming list (every .metallib of the OS image, one absolute path a line:
 // oneios-tool image apfs-find), carried in /chosen/oneios-prime-list; the kernel writes it beside the plug-in at boot
 // (NativeAdrenoMetal.primelist, patch 0080) and the render server compiles those libraries ahead when the desktop is quiet.
@@ -174,6 +179,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>    /* access: the GPU addon sidecar */
 #include "image_disks.h"
 #include "imageset.h"
 #include "xnuloader/adt.h"
@@ -233,7 +239,7 @@ static void usage(void)
 {
   fprintf(stderr, "usage: xnuloader-crosvm KERNEL OUT [--cpus N] [--ram-mib N] [--timebase HZ] [--args TEXT] [--args-add TEXT] [--swiotlb MIB]\n"
                   "                        [--image DIR [--phone-image DIR] [--phone-data FILE] [--display WxH [--scale 2|3] [--hz N]]] [--shared-ram [--gpu | --gpu-scanout [--gpu-intid N]] [--audio [--audio-intid N,SLOT]] [--wifi] [--media [--media-mib N]]] [--bridge]\n"
-                  "                        [--jetsam-product NAME] [--prime-list FILE] [--gpu-addon FILE]\n"
+                  "                        [--jetsam-product NAME] [--prime-list FILE] [--gpu-addon FILE] [--trust-inbox DIR]\n"
                   "                        [--identity-tree FILE [--identity-groups LIST [--memory-class N] [--identity-omit NAMES] [--display-gamut sRGB|P3]]] [--soc-generation NAME|none]\n"
                   "                        [--display-corner-radius PT[,WORD2]]\n"
                   "  LIST: artwork, quality, workgroup, ids, memclass, root (or a to f), comma-separated, or all\n");
@@ -313,6 +319,7 @@ int main(int argc, char **argv)
   bool shared_ram = false, gpu = false, gpu_scanout = false, audio = false, wifi = false, bridge = false, media = false;
   unsigned media_mib = MEDIA_HOST_MIB;
   const char *prime_list_path = NULL, *gpu_addon_path = NULL;
+  const char *trust_inbox = NULL;   // OneiOS: a directory of appinst's per-app CDHash JSONs to trust (on-device install)
   for (int i = 3; i < argc; i++) {
     if (!strcmp(argv[i], "--shared-ram")) { shared_ram = true; continue; }
     if (!strcmp(argv[i], "--gpu")) { gpu = true; continue; }
@@ -335,6 +342,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[i], "--image")) image_dir = argv[++i];
     else if (!strcmp(argv[i], "--phone-image")) phone_image = argv[++i];
     else if (!strcmp(argv[i], "--phone-data")) phone_data = argv[++i];
+    else if (!strcmp(argv[i], "--trust-inbox")) trust_inbox = argv[++i];
     else if (!strcmp(argv[i], "--display")) { if (sscanf(argv[++i], "%ux%u", &display_w, &display_h) != 2) usage(); }
     else if (!strcmp(argv[i], "--scale")) display_scale = (unsigned)strtoul(argv[++i], NULL, 0);
     else if (!strcmp(argv[i], "--hz")) display_hz = (unsigned)strtoul(argv[++i], NULL, 0);
@@ -496,7 +504,7 @@ int main(int argc, char **argv)
   xl_blob trust = { 0 };
   if (image_dir) {
     const char *error = NULL;
-    trust = xh_imageset_trustcaches(&set, &error);
+    trust = xh_imageset_trustcaches_inbox(&set, trust_inbox, &error);
     if (!trust.data) { fprintf(stderr, "%s: trust caches: %s\n", image_dir, error); return 1; }
   }
 
@@ -671,6 +679,14 @@ int main(int argc, char **argv)
   if (os && *os->volume_uuid) m.root_volume_uuid = os->volume_uuid;
   m.trust_cache = trust.data != NULL;
   xl_blob addon = { 0 };
+  // Without --gpu-addon: the sidecar KERNEL.gpuaddon when there is one beside the kernel (the image set's
+  // kernel.kc.gpuaddon, as xnuhost takes it: the installer's sets and the phone's own Image build name no addon).
+  static char sidecar[4096];
+  const char *sidecar_of = "";
+  if (!gpu_addon_path && snprintf(sidecar, sizeof sidecar, "%s.gpuaddon", kernel_path) < (int)sizeof sidecar && access(sidecar, R_OK) == 0) {
+    gpu_addon_path = sidecar;
+    sidecar_of = " (the kernel's sidecar)";
+  }
   if (gpu_addon_path) {
     size_t n = 0;
     uint8_t *data = slurp(gpu_addon_path, &n);
@@ -683,8 +699,8 @@ int main(int argc, char **argv)
     addon.data = data;
     addon.size = n;
     m.gpu_addon = true;
-    printf("xnuloader-crosvm: the GPU addon %s, %zu bytes, in /chosen/memory-map GpuAddon (the kernel mounts it over the seed's plug-in)\n",
-           gpu_addon_path, n);
+    printf("xnuloader-crosvm: the GPU addon %s%s, %zu bytes, in /chosen/memory-map GpuAddon (the kernel mounts it over the seed's plug-in)\n",
+           gpu_addon_path, sidecar_of, n);
   }
   xl_adt_node *tree = xl_machine_tree(&m, &err);
   if (!tree) { fprintf(stderr, "board: %s\n", err); return 1; }
