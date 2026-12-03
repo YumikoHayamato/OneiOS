@@ -52,3 +52,20 @@ owner trust list.
 `services.d/yumi-installer.conf` (the daemon, kept running) and `services.d/yumi-installer-finalize.conf` (once a
 boot), enabled with `enabled/yumi-installer` and `enabled/yumi-installer-finalize`. oneios-init starts a service while
 its `enabled/NAME` file exists, whatever it holds.
+
+## When an installed app does not start
+
+Every exec of an app prints one kernel line on the console (crosvm's log): `AMFI: Launch Constraint Violation (not
+enforcing), ... launching proc[vc: 1 pid: N]: /Applications/<Name>.app/<Name>, launch type 3` (60 of 60 app processes
+seen in the sessions of 2026-12-02/03 had it), and the first exec of an arm64 app since its install also `OneiOS: arm64
+(non-arm64e) blob of the owner's trust cache run as non-platform`. So:
+
+- **Neither line, no crash report:** iOS never exec'd it. The spawn was refused before the kernel read the code
+  (launchd, runningboardd, FrontBoard), or posix_spawn failed on the file (a mode without the execute bit: what
+  `modes of ...` lines now fix). Discord 329.0 (run-v11, run-v17) and Subway Surfers (run-v10) showed exactly this.
+  The reason is in iOS's own log: `log/syslog.log` of the `oslog` service (`userland/helpers/README.md`, "The live
+  log"), launchd's `/private/var/log/com.apple.xpc.launchd/launchd.log`, or `oneios-tool ioslog show` on the Data
+  store.
+- **The lines, then nothing:** it ran and died. A crash report in `/private/var/mobile/Library/Logs/CrashReporter`
+  (dyld, a crash, a code-signing kill), or a `JetsamEvent` that names it (memory), or a FrontBoard watchdog line in
+  `log/syslog.log`.
