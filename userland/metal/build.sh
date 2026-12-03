@@ -149,17 +149,15 @@ edit('drivers/AdrenoMetal/NativeBridgeMetalFrontend.mm', [
      "- (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(MTLCommandQueueDescriptor *)d {(void)d;return [(id<MTLDevice>)self newCommandQueue];}\n"
      "- (NSUInteger)maxFramebufferStorageBits {return 1024;}\n",
      "maxFramebufferStorageBits (OpenGL ES: AppleMetalGLRenderer's framebuffer completeness)"),
-    ("@property(nonatomic) BOOL counted;   // its surface counted in use (countUse)\n",
-     "@property(nonatomic) BOOL counted;   // its surface counted in use (countUse)\n"
-     "@property(nonatomic) uint32_t swizzleChannels;   // a swizzled view's MTLTextureSwizzleChannels bytes; 0: identity\n",
-     "NBTexture keeps a view's swizzle"),
     (" return [self view:nmb_texture_new_view_swizzle(_handle,format,type,l,s,channels)];\n",
      " NBTexture *view=(NBTexture *)[self view:nmb_texture_new_view_swizzle(_handle,format,type,l,s,channels)];\n"
-     " view.swizzleChannels=channels;return (id<MTLTexture>)view;\n",
+     " if(view)objc_setAssociatedObject(view,&gSwizzleKey,@(channels),OBJC_ASSOCIATION_RETAIN_NONATOMIC);return (id<MTLTexture>)view;\n",
      "a swizzled view records its swizzle"),
     ("// WebKit's WebGPU makes these for a texture view's swizzle (and to read a depth/stencil texture's one aspect).\n",
-     "- (NSUInteger)swizzleKey {return _swizzleChannels?_swizzleChannels:0x05040302u;}\n"
-     "- (MTLTextureSwizzleChannels)swizzle {const uint32_t k=_swizzleChannels?_swizzleChannels:0x05040302u;\n"
+     "static char gSwizzleKey;   // a swizzled view's MTLTextureSwizzleChannels bytes (associated: the interface is the base's to edit)\n"
+     "static uint32_t swizzleOf(id texture) {NSNumber *n=objc_getAssociatedObject(texture,&gSwizzleKey);return n?n.unsignedIntValue:0x05040302u;}\n"
+     "- (NSUInteger)swizzleKey {return swizzleOf(self);}\n"
+     "- (MTLTextureSwizzleChannels)swizzle {const uint32_t k=swizzleOf(self);\n"
      " return MTLTextureSwizzleChannelsMake((MTLTextureSwizzle)(k&0xff),(MTLTextureSwizzle)(k>>8&0xff),(MTLTextureSwizzle)(k>>16&0xff),(MTLTextureSwizzle)(k>>24));}\n"
      "// WebKit's WebGPU makes these for a texture view's swizzle (and to read a depth/stencil texture's one aspect).\n",
      "-[NBTexture swizzleKey]/swizzle (OpenGL ES: AppleMetalGLRenderer reads the key; answerMissing's 0 zeroes every channel)"),
