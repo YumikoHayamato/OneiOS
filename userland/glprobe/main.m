@@ -7,6 +7,8 @@
 //   3. Metal: the device, and the renderer's own shader library (default.metallib) through our Metal plug-in
 //   4. EAGLContext for ES 1, 2 and 3; with one, glGetString and a draw into a renderbuffer
 // What the frameworks print on stderr meanwhile is shown too.
+// v11 (2026-12-04, with the plug-in's NativeMetal 0015): whether each GL IR came back as the plug-in's own function, the
+// module the system's converter makes of it (glprobe-ir-N.ll), and three more programs drawn and read back (section 8).
 #import <UIKit/UIKit.h>
 #import <Metal/Metal.h>
 #import <OpenGLES/EAGL.h>
@@ -97,25 +99,83 @@ static NSString *head(NSData *d) {
 // v10: the IR is NOT an object (v9 crashed messaging it): Apple's _newFunctionWithGLIR reads a uint32 length at the
 // pointer and hashes length + 4 bytes; the inputs description is a dispatch_data. The function it returns is Apple's
 // _MTLFunctionInternal over MTLLibraryDataWithGLIR, which the plug-in's pipeline creation refuses ("foreign function").
+// v11: the module the system's own converter makes of an IR, as LLVM text: libGLVMPlugin's oglCodeGenServiceGenerateIR
+// (llvm::LLVMContext &, bytes after the length, length), the call MTLCompiler makes for these bytes and the one the
+// plug-in makes since NativeMetal 0015. The LLVM it links is found through its own handle. Only a recorded stream (tag
+// 3, what a GLSL program is) is tried. The text is what the plug-in's translator has to take: saved beside the IR
+// (glprobe-ir-N.ll), so a program the plug-in refuses can be compiled on the build machine.
+static NSString *ir_module_text(const void *ir) {
+  static void *(*generate)(void *, const void *, size_t);
+  static void *(*context_create)(void);
+  static void (*context_dispose)(void *);
+  static void (*module_dispose)(void *);
+  static char *(*print)(void *);
+  static void (*dispose_message)(char *);
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    void *h = dlopen("/System/Library/Frameworks/OpenGLES.framework/libGLVMPlugin.dylib", RTLD_NOW | RTLD_LOCAL);
+    if (!h) { say(@"  converter: libGLVMPlugin.dylib does not load: %s", dlerror()); return; }
+    generate = (void *(*)(void *, const void *, size_t))dlsym(h, "oglCodeGenServiceGenerateIR");
+    context_create = (void *(*)(void))dlsym(h, "LLVMContextCreate");
+    context_dispose = (void (*)(void *))dlsym(h, "LLVMContextDispose");
+    module_dispose = (void (*)(void *))dlsym(h, "LLVMDisposeModule");
+    print = (char *(*)(void *))dlsym(h, "LLVMPrintModuleToString");
+    dispose_message = (void (*)(char *))dlsym(h, "LLVMDisposeMessage");
+    say(@"  converter: oglCodeGenServiceGenerateIR %@, LLVMContextCreate %@, LLVMPrintModuleToString %@", generate ? @"found" : @"MISSING",
+        context_create ? @"found" : @"MISSING", print ? @"found" : @"MISSING");
+  });
+  if (!generate || !context_create || !context_dispose || !module_dispose || !print || !dispose_message) return nil;
+  uint32_t len = 0, tag = 0;
+  memcpy(&len, ir, 4);
+  if (len < 28) return nil;
+  memcpy(&tag, (const uint8_t *)ir + 4, 4);
+  if (tag != 3) return nil;
+  void *context = context_create();
+  if (!context) return nil;
+  NSString *text = nil;
+  void *module = generate(context, (const uint8_t *)ir + 4, len);
+  if (module) {
+    char *listing = print(module);
+    if (listing) { text = [NSString stringWithUTF8String:listing] ?: [NSString stringWithCString:listing encoding:NSISOLatin1StringEncoding]; dispose_message(listing); }
+    module_dispose(module);
+  }
+  context_dispose(context);
+  return text;
+}
 static id log_glesir(id self, SEL cmd, const void *ir, id inputs, NSUInteger type) {
   int n = gIRCount++;
   uint32_t len = ir ? *(const uint32_t *)ir : 0;
   NSData *data = ir ? [NSData dataWithBytes:ir length:(NSUInteger)len + 4] : nil;
   size_t inLen = inputs ? dispatch_data_get_size((dispatch_data_t)inputs) : 0;
-  id fn = gOrigGLESIR ? gOrigGLESIR(self, cmd, ir, inputs, type) : nil;
-  if (n < 12)
-    say(@"  GLESIR #%d: type %lu, IR %u bytes, head %@, inputs %zu bytes; returned %@", n, (unsigned long)type, len,
-        head([data subdataWithRange:NSMakeRange(4, MIN((NSUInteger)len, (NSUInteger)24))]), inLen, fn ? NSStringFromClass([fn class]) : @"nil");
-  if (n < 6) {
-    NSString *base = [NSString stringWithFormat:@"/private/var/mobile/Library/Logs/glprobe-ir-%d", n];
+  NSString *base = [NSString stringWithFormat:@"/private/var/mobile/Library/Logs/glprobe-ir-%d", n];
+  // v11: the IR and a line are on disk BEFORE the device is asked: the plug-in converts the IR inside this call since
+  // NativeMetal 0015 (the system's converter, never run there before), and a crash in it must leave both
+  if (n < 16) {
     [data writeToFile:[base stringByAppendingString:@".bin"] atomically:YES];
     if (inputs) {
       NSMutableData *in = [NSMutableData data];
       dispatch_data_apply((dispatch_data_t)inputs, ^bool(dispatch_data_t r, size_t o, const void *buf, size_t sz) { (void)r; (void)o; [in appendBytes:buf length:sz]; return true; });
       [in writeToFile:[base stringByAppendingString:@".inputs"] atomically:YES];
     }
+  }
+  if (n < 24)
+    say(@"  GLESIR #%d: type %lu, IR %u bytes, head %@, inputs %zu bytes; asking the device", n, (unsigned long)type, len,
+        head([data subdataWithRange:NSMakeRange(4, MIN((NSUInteger)len, (NSUInteger)24))]), inLen);
+  id fn = gOrigGLESIR ? gOrigGLESIR(self, cmd, ir, inputs, type) : nil;
+  // NBFunction is the plug-in's own (the program was converted and a pipeline can take it); _MTLFunctionInternal is
+  // Apple's, which the plug-in's pipelines refuse
+  if (n < 24)
+    say(@"  GLESIR #%d: returned %@%@", n, fn ? NSStringFromClass([fn class]) : @"nil",
+        [fn isKindOfClass:NSClassFromString(@"NBFunction")] ? @" (the plug-in's: converted)" : fn ? @" (NOT the plug-in's)" : @"");
+  if (n < 16) {
     [[NSString stringWithFormat:@"type %lu\nIR %u bytes\ninputs %zu bytes\nreturned %@\n", (unsigned long)type, len, inLen, fn]
         writeToFile:[base stringByAppendingString:@".txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    // the probe's own call of the system's converter, after the device's answer: a crash here is the converter's with the
+    // IR as GLEngine wrote it (the plug-in respells two of its strings first)
+    say(@"  GLESIR #%d: asking the system's converter for the module", n);
+    NSString *module = ir ? ir_module_text(ir) : nil;
+    if (module) [module writeToFile:[base stringByAppendingString:@".ll"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    say(@"  GLESIR #%d: the system's converter %@", n, module ? [NSString stringWithFormat:@"made a module (%lu characters of LLVM text, glprobe-ir-%d.ll)", (unsigned long)module.length, n] : @"made no module text");
   }
   return fn;
 }
@@ -444,6 +504,66 @@ static GLuint compile(GLenum kind, const char *src) {
   }
 }
 @end
+// v11: programs beyond the triangle, each drawn over a 64x64 texture and read back: uniforms (a colour and a matrix), a
+// varying with a texture lookup, and discard. Each is two more GL IRs for the plug-in (saved as above, with the module the
+// system's converter makes of them), and a pipeline it makes or refuses ("pipeline refused" above, with its reason).
+static void probe_programs(void) {
+  say(@"== 8. programs (v11): uniforms, a varying and a texture, discard");
+  EAGLContext *c = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2];
+  if (!c || ![EAGLContext setCurrentContext:c]) { say(@"programs: no ES 2 context"); return; }
+  GLuint fb = 0, target = 0, source = 0;
+  glGenFramebuffers(1, &fb); glBindFramebuffer(GL_FRAMEBUFFER, fb);
+  glGenTextures(1, &target); glBindTexture(GL_TEXTURE_2D, target);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target, 0);
+  static const GLubyte yellow[16] = {255, 255, 0, 255, 255, 255, 0, 255, 255, 255, 0, 255, 255, 255, 0, 255};
+  glGenTextures(1, &source); glBindTexture(GL_TEXTURE_2D, source);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, yellow);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  say(@"programs: framebuffer over a 64x64 texture 0x%04x, error 0x%04x", glCheckFramebufferStatus(GL_FRAMEBUFFER), glGetError());
+  static const char *const vsMatrix = "attribute vec2 pos; uniform mat4 m; void main() { gl_Position = m * vec4(pos, 0.0, 1.0); }";
+  static const char *const vsVarying = "attribute vec2 pos; varying vec2 uv; void main() { uv = pos * 0.5 + 0.5; gl_Position = vec4(pos, 0.0, 1.0); }";
+  static const struct { const char *name; int varying; const char *fs; GLubyte left[4], right[4]; } variants[] = {
+    {"uniform colour and matrix", 0, "precision mediump float; uniform vec4 c; void main() { gl_FragColor = c; }", {0, 0, 255, 255}, {0, 0, 255, 255}},
+    {"varying and texture", 1, "precision mediump float; varying vec2 uv; uniform sampler2D t; void main() { gl_FragColor = texture2D(t, uv); }", {255, 255, 0, 255}, {255, 255, 0, 255}},
+    {"discard", 1, "precision mediump float; varying vec2 uv; void main() { if (uv.x < 0.5) discard; gl_FragColor = vec4(1.0); }", {255, 0, 255, 255}, {255, 255, 255, 255}},
+  };
+  static const GLfloat quad[] = {-1, -1, 1, -1, -1, 1, 1, 1};
+  static const GLfloat identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+  for (size_t i = 0; i < sizeof variants / sizeof variants[0]; i++) {
+    GLuint p = glCreateProgram();
+    glAttachShader(p, compile(GL_VERTEX_SHADER, variants[i].varying ? vsVarying : vsMatrix));
+    glAttachShader(p, compile(GL_FRAGMENT_SHADER, variants[i].fs));
+    glBindAttribLocation(p, 0, "pos"); glLinkProgram(p);
+    GLint linked = 0; glGetProgramiv(p, GL_LINK_STATUS, &linked);
+    if (!linked) { say(@"program \"%s\": NOT linked, error 0x%04x", variants[i].name, glGetError()); continue; }
+    glUseProgram(p);
+    GLint m = glGetUniformLocation(p, "m"), colour = glGetUniformLocation(p, "c"), sampler = glGetUniformLocation(p, "t");
+    if (m >= 0) glUniformMatrix4fv(m, 1, GL_FALSE, identity);
+    if (colour >= 0) glUniform4f(colour, 0, 0, 1, 1);
+    if (sampler >= 0) glUniform1i(sampler, 0);
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, source);
+    glViewport(0, 0, 64, 64);
+    glClearColor(1, 0, 1, 1); glClear(GL_COLOR_BUFFER_BIT);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad); glEnableVertexAttribArray(0);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    GLenum drawn = glGetError();
+    GLubyte left[4] = {0}, right[4] = {0};
+    glReadPixels(8, 32, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, left);
+    glReadPixels(56, 32, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, right);
+    BOOL ok = !memcmp(left, variants[i].left, 4) && !memcmp(right, variants[i].right, 4);
+    say(@"program \"%s\": draw error 0x%04x; read back left %d %d %d %d (want %d %d %d %d), right %d %d %d %d (want %d %d %d %d): %@",
+        variants[i].name, drawn, left[0], left[1], left[2], left[3], variants[i].left[0], variants[i].left[1], variants[i].left[2], variants[i].left[3],
+        right[0], right[1], right[2], right[3], variants[i].right[0], variants[i].right[1], variants[i].right[2], variants[i].right[3],
+        ok ? @"RIGHT" : @"WRONG");
+    glDeleteProgram(p);
+  }
+  glDeleteFramebuffers(1, &fb); glDeleteTextures(1, &target); glDeleteTextures(1, &source);
+  [EAGLContext setCurrentContext:nil];
+}
 static OnScreen *gOnScreen;
 static GLKProbe *gGLK;
 
@@ -473,6 +593,7 @@ static GLKProbe *gGLK;
   [self.view addSubview:v];
   [v display];
   say(@"GLKView: display done (%d draw(s)); the square below the first should be sky blue", gGLK.draws);
+  probe_programs();
   UITextView *t = self.view.subviews.firstObject;
   if ([t isKindOfClass:[UITextView class]]) t.text = gReport;
 }
