@@ -225,10 +225,23 @@ def check_frontend(path):
         if source.count(begin) != 1 or source.count(end) != 1 or source.index(begin) > source.index(end):
             sys.exit('glir-check: %s does not hold NativeMetal 0015 where it is expected (%r)' % (path, begin))
         parts.append(source[source.index(begin):source.index(end)])
+    # the patch's lines inside the encoder's setters, where a pass is begun and where a pipeline is refused: each a block or a
+    # pair of lines of its own, parsed here inside stand-in functions with the names those places have
+    blocks = re.findall(r'^ \{// OneiOS \(OpenGL ES programs\).*?^ \}\n', source, re.M | re.S)
+    answers = re.findall(r'^- \(void\)set(?:ViewportTransformEnabled|AlphaTestReferenceValue|PrimitiveRestartEnabled):.*\n', source, re.M)
+    calls = re.findall(r'^  void glProgram(?:Pass|PipelineRefused)\(.*\n  glProgram.*\n', source, re.M)
+    if len(blocks) != 3 or len(answers) != 3 or len(calls) != 2:
+        sys.exit('glir-check: %s: %d blocks, %d answers, %d calls of NativeMetal 0015 outside its section (3, 3, 2 expected)'
+                 % (path, len(blocks), len(answers), len(calls)))
+    parts.append('@interface NBRenderEncoder : NSObject\n@end\n@implementation NBRenderEncoder\n%s'
+                 '- (void)hunks:(MTLViewport)v scissor:(MTLScissorRect)r winding:(MTLWinding)w {\n%s (void)v;(void)r;(void)w;\n}\n@end\n'
+                 'static void calls(id made,MTLRenderPassDescriptor *d,id t0,MTLRenderPipelineDescriptor *p,NSString *why) {\n%s}\n'
+                 % (''.join(answers), ''.join(blocks), ''.join(calls).replace('glProgramPipelineRefused(d,why)',
+                                                                               'glProgramPipelineRefused(p,why)')))
     with tempfile.TemporaryDirectory(prefix='glir-check-') as folder:
         unit = os.path.join(folder, 'hunk.mm')
         open(unit, 'w').write('#include "glir-frontend-stubs.h"\n%s\n@interface NBDeviceMethods : NSObject\n@end\n'
-                              '@implementation NBDeviceMethods\n%s\n@end\n' % tuple(parts))
+                              '@implementation NBDeviceMethods\n%s\n@end\n%s' % tuple(parts))
         result = run([compiler, '-fsyntax-only', '-x', 'objective-c++', '-fobjc-runtime=gnustep-2.0', '-fobjc-arc', '-fblocks',
                       '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-I', HERE, unit])
         if result.returncode:

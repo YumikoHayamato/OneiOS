@@ -38,10 +38,20 @@ because an app's os_log lines did not reach the guest's log files.
 (3) the encoder answers setViewportTransformEnabled:, setAlphaTestReferenceValue: and setPrimitiveRestartEnabled: (no-ops:
 the transform is always on, no pipeline has ES 1's alpha test, the restart index stays on as in Metal: the bridge
 exports no call for it).
-(4) Delta's picture is upside down (a pure vertical flip). Not explained yet: the renderer sets a negative viewport
-height for GL's own row order and a positive one for a drawable it was told to draw inverted, and the runtime honours
-both. A GL app's first viewports are now logged with the kind of target they are set on, and oneios-gl-flip=1
-(ONEIOS_GL_FLIP=1, an experiment, OFF without it) mirrors what a GL app draws into textures over IOSurfaces.
+(4) Delta's picture was upside down (a pure vertical flip). The renderer marks its passes (the private
+setOpenGLModeEnabled: on the pass descriptor) and marks a colour attachment it was told to render inverted into, which
+a CAEAGLLayer's or GLKView's drawable is, with the private yInvert (GLDContextRec::beginRenderPass, from the texture's
+invert byte: -[EAGLContext attachImage:toCoreSurface:invertedRender:]); its viewports keep GL's rows (a negative Metal
+height), and Apple's drivers turn such a pass over. Nothing here read yInvert. A GL pass whose first colour attachment
+says yInvert is now mirrored top to bottom: viewport and scissor rectangle about the target's height, winding the other
+way. NOT known: whether Apple's drivers also turn gl_FragCoord over in such a pass (here it counts the target's own
+rows); read from the renderer's code, not measured. oneios-gl-yinvert=0 (ONEIOS_GL_YINVERT=0) leaves yInvert unread, as
+before; oneios-gl-flip=1 (ONEIOS_GL_FLIP=1), an experiment, mirrors GL passes into textures over IOSurfaces once more.
+The kinds of GL passes and their first viewports are logged (programs.log).
+NOT done, seen in the same code: OpenGL mode's clip space. The renderer gives a viewport depth range of
+((near + far) / 2, far), which maps GL's z of -w..w to near..far; Metal clips z below 0, so what a 3D GL app draws in the
+near half of its depth range is clipped away here (a 2D app's z of 0 is kept). The pipeline's alpha test, logic
+operation and point smoothing (ES 1) are not read either.
 Switch: oneios-gl-programs=0 (ONEIOS_GL_PROGRAMS=0) leaves the functions Apple's, as before the patch. oneios-gl-dump=1
 (ONEIOS_GL_DUMP=1), a diagnostic: every program's IR, module text and AIR are written to the process's temporary directory
 (oneios-gl/<digest>.glir, .ll, .air); the first eight programs the bridge refuses are written without it.
@@ -54,10 +64,10 @@ the program is written out. Removable: yes (ONEIOS_METAL_SKIP=opengl-es-programs
 be of any use: without 0013 no GL context is made).
 
 diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
-index 56e6734..7b0b099 100755
+index 56e6734..e055b48 100755
 --- a/NativeBridgeMetalFrontend.mm
 +++ b/NativeBridgeMetalFrontend.mm
-@@ -3610,7 +3610,21 @@ static uint64_t encodeCommandOf(id object) {
+@@ -3610,7 +3610,22 @@ static uint64_t encodeCommandOf(id object) {
   if(gDrawStats)[self noteState:kDSDepth key:0 object:(__bridge const void *)state value:0];
   ENCODE([self check:nmb_render_set_depth_stencil(self.handle,state?[(NBDepthStencil *)state handle]:nullptr) what:"setDepthStencilState"]);
  }
@@ -70,45 +80,57 @@ index 56e6734..7b0b099 100755
 +- (void)setAlphaTestReferenceValue:(float)value {(void)value;}
 +- (void)setPrimitiveRestartEnabled:(BOOL)enabled {(void)enabled;}
  - (void)setViewport:(MTLViewport)v {
-+ {// OneiOS (OpenGL ES programs): a GL app's first viewports are logged, and mirrored with oneios-gl-flip=1 (glProgramFlips)
-+  void glProgramViewport(double,double,uint32_t,uint32_t,bool);bool glProgramFlips(bool);
-+  const bool surface=(self.passKey>>18)&1;
-+  glProgramViewport(v.originY,v.height,_targetW,_targetH,surface);
-+  if(_targetH && glProgramFlips(surface)){v.originY=(double)_targetH-v.originY;v.height=-v.height;}
++ {// OneiOS (OpenGL ES programs): a GL pass's first viewports are logged; one that draws inverted is mirrored (glProgramPass)
++  uint64_t glProgramPassFacts(id);void glProgramViewport(uint64_t,double,double);
++  if(const uint64_t facts=glProgramPassFacts(self)) {
++   glProgramViewport(facts,v.originY,v.height);
++   if(facts>>32&1){v.originY=(double)(uint32_t)facts-v.originY;v.height=-v.height;}
++  }
 + }
   const std::array<double,6> values={v.originX,v.originY,v.width,v.height,v.znear,v.zfar};
   if(dumpMaybe(self.commandBuffer) && dumpShown(self.dumpDraws+1))dumpLine(self.commandBuffer,[NSString stringWithFormat:@"pass %u viewport %g,%g %gx%g depth %g..%g",self.commandBuffer.dumpPasses,
                                                   v.originX,v.originY,v.width,v.height,v.znear,v.zfar]);
-@@ -3631,6 +3645,13 @@ static uint64_t encodeCommandOf(id object) {
+@@ -3631,6 +3646,14 @@ static uint64_t encodeCommandOf(id object) {
   ENCODE([self check:nmb_render_set_scissors(self.handle,values.data(),count) what:"setScissorRects"]);
  }
  - (void)setScissorRect:(MTLScissorRect)r {
-+ {// OneiOS (OpenGL ES programs): mirrored with the viewport (oneios-gl-flip=1)
-+  bool glProgramFlips(bool);
-+  if(_targetH && glProgramFlips((self.passKey>>18)&1)) {
-+   const NSUInteger bottom=std::min<NSUInteger>(r.y+r.height,_targetH);
-+   r.height=bottom-std::min<NSUInteger>(r.y,bottom);r.y=_targetH-bottom;
++ {// OneiOS (OpenGL ES programs): a GL pass that draws inverted: mirrored with its viewport (glProgramPass)
++  uint64_t glProgramPassFacts(id);
++  const uint64_t facts=glProgramPassFacts(self);
++  if(facts>>32&1) {
++   const NSUInteger high=(uint32_t)facts,bottom=std::min<NSUInteger>(r.y+r.height,high);
++   r.height=bottom-std::min<NSUInteger>(r.y,bottom);r.y=high-bottom;
 +  }
 + }
   const std::array<uint64_t,4> values={r.x,r.y,r.width,r.height};
   [self noteScissor:&r count:1];
   if(dumpMaybe(self.commandBuffer) && dumpShown(self.dumpDraws+1))dumpLine(self.commandBuffer,[NSString stringWithFormat:@"pass %u scissor %lu,%lu %lux%lu",self.commandBuffer.dumpPasses,
-@@ -3646,7 +3667,13 @@ static uint64_t encodeCommandOf(id object) {
+@@ -3646,7 +3669,13 @@ static uint64_t encodeCommandOf(id object) {
   if(gDrawStats)[self noteState:kDSOther key:UINT32_MAX object:nullptr value:0];ENCODE([self check:nmb_render_set_raster(self.handle,cull.unsignedLongLongValue,winding.unsignedLongLongValue,fill.unsignedLongLongValue) what:"raster state"]);
  }
  - (void)setCullMode:(MTLCullMode)m {objc_setAssociatedObject(self,"cull",@(m),OBJC_ASSOCIATION_RETAIN);[self raster];}
 -- (void)setFrontFacingWinding:(MTLWinding)w {objc_setAssociatedObject(self,"winding",@(w),OBJC_ASSOCIATION_RETAIN);[self raster];}
 +- (void)setFrontFacingWinding:(MTLWinding)w {
-+ {// OneiOS (OpenGL ES programs): a mirrored picture's triangles wind the other way (oneios-gl-flip=1)
-+  bool glProgramFlips(bool);
-+  if(_targetH && glProgramFlips((self.passKey>>18)&1))w=w==MTLWindingClockwise?MTLWindingCounterClockwise:MTLWindingClockwise;
++ {// OneiOS (OpenGL ES programs): a mirrored pass's triangles wind the other way (glProgramPass)
++  uint64_t glProgramPassFacts(id);
++  if(glProgramPassFacts(self)>>32&1)w=w==MTLWindingClockwise?MTLWindingCounterClockwise:MTLWindingClockwise;
 + }
 + objc_setAssociatedObject(self,"winding",@(w),OBJC_ASSOCIATION_RETAIN);[self raster];
 +}
  - (void)setTriangleFillMode:(MTLTriangleFillMode)f {objc_setAssociatedObject(self,"fill",@(f),OBJC_ASSOCIATION_RETAIN);[self raster];}
  - (void)setDepthBias:(float)bias slopeScale:(float)slope clamp:(float)clamp {
   if(gDrawStats)[self noteState:kDSOther key:UINT32_MAX object:nullptr value:0];ENCODE([self check:nmb_render_set_depth_bias(self.handle,bias,slope,clamp) what:"setDepthBias"]);
-@@ -5573,6 +5600,306 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
+@@ -4523,6 +4552,9 @@ static void noteSampleBuffers(id attachments,const char *what) {
+   }
+   ((NBRenderEncoder *)made).passKey=(t0?(uint64_t)t0.pixelFormat:0)|((uint64_t)d.colorAttachments[0].loadAction<<16)|
+    (uint64_t)([(id)t0 isKindOfClass:[NBTexture class]] && ((NBTexture *)t0).surface?1:0)<<18|big<<19;
++  // OneiOS (OpenGL ES programs): AppleMetalGLRenderer's passes, and the ones it asks to be drawn inverted (glProgramPass)
++  void glProgramPass(id,MTLRenderPassDescriptor *,id);
++  glProgramPass(made,d,(id)t0);
+  }
+  return made;
+ }
+@@ -5573,6 +5605,341 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
  @protocol NBOriginalStitching
  - (NSString *)newDagStringWithGraphs:(NSArray<MTLFunctionStitchingGraph *> *)graphs;
  @end
@@ -305,28 +327,63 @@ index 56e6734..7b0b099 100755
 + if(n<16)for(NSDictionary *program in @[vertex?:@{},fragment?:@{}])
 +  if(program[@"name"])glProgramDump(program[@"name"],program[@"ir"],program[@"text"],program[@"air"]);
 +}
-+// The first viewports a GL app sets, with what they are set on: the sign of the height says which way up the renderer draws
-+// into that target (GL's rows from the bottom: a negative height; a drawable it was told to draw inverted: a positive one),
-+// which is what a picture that comes out upside down is decided by (Delta, run-gl1c).
-+// ONEIOS_GL_FLIP=1 (the boot argument oneios-gl-flip=1), an experiment, OFF without it: in a GL app, what is drawn into a
-+// texture over an IOSurface (a CAEAGLLayer's or GLKView's drawable among them) is mirrored top to bottom: the viewport and
-+// the scissor rectangle about the target's height, and the winding the other way, so the same faces are culled. A read
-+// back of such a target (glReadPixels) is then mirrored too.
-+bool glProgramFlips(bool surface) {
-+ static const bool on=[]{const char *v=getenv("ONEIOS_GL_FLIP");return v && !strcmp(v,"1");}();
-+ return on && surface && gGLPrograms.load(std::memory_order_relaxed)!=0;
-+}
-+void glProgramViewport(double y,double height,uint32_t targetWidth,uint32_t targetHeight,bool surface) {
-+ if(!gGLPrograms.load(std::memory_order_relaxed))return;
-+ static std::atomic<int> told{0};
-+ // one line for each kind (the target's kind and the height's sign), then the first few of all
++// AppleMetalGLRenderer's passes, and which way up they draw. The renderer marks its pass descriptor (the private
++// setOpenGLModeEnabled:YES) and each colour attachment with the private yInvert: YES for a texture it was told to render
++// inverted into, which a CAEAGLLayer's and a GLKView's drawable are (-[EAGLContext attachImage:toCoreSurface:invertedRender:]).
++// Its viewports keep GL's rows (row 0 at the bottom: a negative Metal height); Apple's drivers then turn such a pass over, so
++// the drawable's rows run from the top as the layer shows them. Nothing here read yInvert: every GL picture on screen was
++// upside down (Delta, run-gl1c: a pure vertical flip). A pass whose first colour attachment says yInvert is mirrored here top
++// to bottom: its viewport and scissor rectangle about the target's height, and its winding the other way, so the faces
++// the app culls are the same. What stays as it was: a fragment's position (gl_FragCoord) counts the target's own rows.
++// ONEIOS_GL_YINVERT=0 (the boot argument oneios-gl-yinvert=0): yInvert is not read, as before. ONEIOS_GL_FLIP=1
++// (oneios-gl-flip=1), an experiment: a GL pass into a texture over an IOSurface is mirrored once more (so, with yInvert
++// read, not mirrored; with oneios-gl-yinvert=0, mirrored whatever the attachment says).
++// A GL pass keeps its facts on its encoder: the target's height, bit 32 mirrored, bit 33 a target over an IOSurface.
++static const char kGLPassKept=0;
++static std::atomic<uint32_t> gGLPasses{0};
++void glProgramPass(id encoder,MTLRenderPassDescriptor *d,id target) {
++ if(!encoder || !d || ![target isKindOfClass:[NBTexture class]])return;
++ static const SEL mode=sel_registerName("openGLModeEnabled"),isMode=sel_registerName("isOpenGLModeEnabled"),invert=sel_registerName("yInvert");
++ static const bool readInvert=[]{const char *v=getenv("ONEIOS_GL_YINVERT");return !(v && !strcmp(v,"0"));}();
++ static const bool experiment=[]{const char *v=getenv("ONEIOS_GL_FLIP");return v && !strcmp(v,"1");}();
++ // the renderer's own passes; where the descriptor has no such property, a process that has GL programs
++ const bool gl=[d respondsToSelector:mode]?((BOOL (*)(id,SEL))objc_msgSend)(d,mode):
++               [d respondsToSelector:isMode]?((BOOL (*)(id,SEL))objc_msgSend)(d,isMode):gGLPrograms.load(std::memory_order_relaxed)!=0;
++ if(!gl)return;
++ MTLRenderPassColorAttachmentDescriptor *attachment=d.colorAttachments[0];
++ const bool answers=[attachment respondsToSelector:invert];
++ const bool inverted=answers && ((BOOL (*)(id,SEL))objc_msgSend)(attachment,invert);
++ const bool surface=((NBTexture *)target).surface!=nullptr;
++ const bool mirrored=(readInvert && inverted)!=(experiment && surface);
++ const uint64_t height=std::max<uint64_t>(1,(uint64_t)[(id<MTLTexture>)target height]>>attachment.level)&0xffffffffu;
++ gGLPasses++;
++ objc_setAssociatedObject(encoder,&kGLPassKept,@(height|(uint64_t)mirrored<<32|(uint64_t)surface<<33),OBJC_ASSOCIATION_RETAIN);
++ // Metal's default winding, the other way: an app that culls sets its own after this
++ if(mirrored)[(id<MTLRenderCommandEncoder>)encoder setFrontFacingWinding:MTLWindingClockwise];
++ // one line for each kind of pass (the target's kind, what yInvert says, what is done)
 + static std::atomic<uint32_t> kinds{0};
-+ const uint32_t kind=1u<<((surface?2:0)|(height<0?1:0));
++ const uint32_t kind=1u<<((surface?4:0)|(answers?2:0)|(inverted?1:0));
++ if(!(kinds.fetch_or(kind)&kind))
++  glProgramNote([NSString stringWithFormat:@"pass on a %lux%llu target %s: yInvert %s -> %s",(unsigned long)[(id<MTLTexture>)target width],
++                 (unsigned long long)height,surface?"over an IOSurface":"of its own",!answers?"not a property here":inverted?"YES":"NO",
++                 mirrored?"mirrored top to bottom":"drawn as set"]);
++}
++// A GL pass's facts (glProgramPass), 0 for any other encoder: one atomic read in a process without GL passes.
++uint64_t glProgramPassFacts(id encoder) {
++ if(!gGLPasses.load(std::memory_order_relaxed))return 0;
++ return [(NSNumber *)objc_getAssociatedObject(encoder,&kGLPassKept) unsignedLongLongValue];
++}
++// The first viewports of a GL app's passes, with their target's kind: the sign of the height says which rows the renderer
++// draws in (GL's, from the bottom: negative).
++void glProgramViewport(uint64_t facts,double y,double height) {
++ static std::atomic<int> told{0};
++ static std::atomic<uint32_t> kinds{0};
++ const uint32_t kind=1u<<((facts>>32&3)<<1|(height<0?1:0));
 + const bool fresh=!(kinds.fetch_or(kind)&kind);
 + if(!fresh && told.load()>=12)return;
 + told++;
-+ glProgramNote([NSString stringWithFormat:@"viewport y %g height %g on a %ux%u target %s%s",y,height,targetWidth,targetHeight,
-+                surface?"over an IOSurface":"of its own",glProgramFlips(surface)?" (mirrored: oneios-gl-flip=1)":""]);
++ glProgramNote([NSString stringWithFormat:@"viewport y %g height %g on a target %u high %s%s",y,height,(uint32_t)facts,
++                facts>>33&1?"over an IOSurface":"of its own",facts>>32&1?" (mirrored)":""]);
 +}
 +// The function of a GL IR as the device is given it (`ir`: a u32 length, then the bytes); nil where it is not made here.
 +static id<MTLFunction> glProgramFunction(const void *ir,NSUInteger type) {
@@ -415,7 +472,7 @@ index 56e6734..7b0b099 100755
  @interface NBDeviceMethods : NSObject
  @end
  static void fillBaseLimits(id device);
-@@ -5930,6 +6257,25 @@ static void reportUnreadableLibrary(NSString *path) {
+@@ -5930,6 +6297,25 @@ static void reportUnreadableLibrary(NSString *path) {
    if(handler)handler(library,error);
   });
  }
@@ -441,7 +498,7 @@ index 56e6734..7b0b099 100755
  // Function stitching (Core Image makes its kernels so: a DAG of ci_stdlib_stitchable's functions with builtin and buffer nodes) is the
  // front end's request 14, as Metal's own MTLLibraryBuilder writes it: u32 fourcc tags, 'dag ' and the graphs' DAG text NUL-terminated,
  // 'numf' and the u32 count of functions, then for each function 'bitc', the u32 size and its wrapped bitcode. The reply is a metallib
-@@ -6139,6 +6485,8 @@ static void computeRefused(id<MTLFunction> function,NSString *why) {
+@@ -6139,6 +6525,8 @@ static void computeRefused(id<MTLFunction> function,NSString *why) {
        (unsigned long)d.fragmentLinkedFunctions.functions.count,(unsigned long)d.fragmentLinkedFunctions.privateFunctions.count,
        [names componentsJoinedByString:@","],(unsigned long)d.fragmentPreloadedLibraries.count,gStitchMade.load(),
        gStitchMade.load()+gStitchFailed.load(),gCompilerLoaded];

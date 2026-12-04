@@ -54,9 +54,12 @@
 //   oneios-gl-dump=1           ONEIOS_GL_DUMP=1 (NativeMetal 0015, a diagnostic): each OpenGL ES program's IR, its module as LLVM
 //                              text and its AIR bitcode written to the app's temporary directory (oneios-gl/<digest>.glir,
 //                              .ll, .air); the first eight the bridge refuses are written without it
-//   oneios-gl-flip=1           ONEIOS_GL_FLIP=1 (NativeMetal 0015, an experiment for Delta's upside-down picture): in an app
-//                              that has OpenGL ES programs, what is drawn into a texture over an IOSurface (the layer's
-//                              drawable) is mirrored top to bottom; OFF without it
+//   oneios-gl-yinvert=0        ONEIOS_GL_YINVERT=0 (NativeMetal 0015): the OpenGL ES renderer's passes that ask to be drawn
+//                              inverted (the private yInvert of a colour attachment: a CAEAGLLayer's or GLKView's
+//                              drawable) are drawn as set, upside down on screen as before; ON without it: mirrored
+//   oneios-gl-flip=1           ONEIOS_GL_FLIP=1 (NativeMetal 0015, an experiment): an OpenGL ES pass into a texture over an
+//                              IOSurface is mirrored top to bottom once more (with oneios-gl-yinvert=0: whatever the
+//                              attachment says); OFF without it
 // Read by the plug-in itself, in NativeMetal 0002 (said in the line below when set, nothing is set here):
 //   oneios-ycbcr-planes=0      the base's gpu-ycbcr-planes=0: two-plane YCbCr surface textures keep their converted image, in
 //                              every process
@@ -127,6 +130,7 @@ __attribute__((constructor)) static void apply() {
         {"oneios-res-log=1", "ONEIOS_RES_LOG", "1"},                   // take23, NativeMetal 0011 (a diagnostic)
         {"oneios-gl-programs=0", "ONEIOS_GL_PROGRAMS", "0"},           // NativeMetal 0015 (OpenGL ES programs)
         {"oneios-gl-dump=1", "ONEIOS_GL_DUMP", "1"},                   // NativeMetal 0015 (a diagnostic)
+        {"oneios-gl-yinvert=0", "ONEIOS_GL_YINVERT", "0"},             // NativeMetal 0015 (GL drawables upside down again)
         {"oneios-gl-flip=1", "ONEIOS_GL_FLIP", "1"},                   // NativeMetal 0015 (an experiment)
     };
     for (const Flag &flag : flags)

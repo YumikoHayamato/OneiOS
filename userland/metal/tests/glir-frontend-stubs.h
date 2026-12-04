@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <dlfcn.h>
+#include <algorithm>
 #include <fcntl.h>
 #include <unistd.h>
 typedef unsigned long NSUInteger; typedef long NSInteger; typedef signed char BOOL;
@@ -17,12 +18,14 @@ typedef unsigned long NSUInteger; typedef long NSInteger; typedef signed char BO
 #define nil nullptr
 #define MIN(a,b) ((a)<(b)?(a):(b))
 typedef struct objc_method *Method; typedef void (*IMP)(void);
-extern "C" { Class objc_getClass(const char *); Method class_getInstanceMethod(Class,SEL); IMP method_getImplementation(Method);
+extern "C" { SEL sel_registerName(const char *); void objc_msgSend(void);
+Class objc_getClass(const char *); Method class_getInstanceMethod(Class,SEL); IMP method_getImplementation(Method);
  typedef long dispatch_once_t; void dispatch_once(dispatch_once_t *,void (^)(void));
  typedef unsigned int CC_LONG; unsigned char *CC_SHA256(const void *,CC_LONG,unsigned char *); }
 #define CC_SHA256_DIGEST_LENGTH 32
 __attribute__((objc_root_class)) @interface NSObject
 + (instancetype)new; + (instancetype)alloc; - (instancetype)init; + (Class)class; - (BOOL)isKindOfClass:(Class)c;
+- (BOOL)respondsToSelector:(SEL)s;
 @end
 @class NSError;
 typedef NSUInteger NSStringEncoding; enum {NSUTF8StringEncoding=4,NSISOLatin1StringEncoding=5};
@@ -39,7 +42,9 @@ typedef NSUInteger NSStringEncoding; enum {NSUTF8StringEncoding=4,NSISOLatin1Str
 - (NSData *)dataUsingEncoding:(NSStringEncoding)e; @property(readonly) const char *fileSystemRepresentation;
 @end
 @interface NSNumber : NSObject
-+ (NSNumber *)numberWithInt:(int)v;
++ (NSNumber *)numberWithInt:(int)v; + (NSNumber *)numberWithUnsignedLongLong:(unsigned long long)v;
++ (NSNumber *)numberWithUnsignedLong:(unsigned long)v;   // uint64_t on the checking machine (Linux); unsigned long long on the target
+@property(readonly) unsigned long long unsignedLongLongValue;
 @end
 @interface NSDictionary<K,V> : NSObject
 + (instancetype)dictionaryWithObjects:(const id [])o forKeys:(const id [])k count:(NSUInteger)c;
@@ -65,6 +70,24 @@ extern "C" { id objc_getAssociatedObject(id,const void *); void objc_setAssociat
 extern "C" NSString *NSTemporaryDirectory(void);
 typedef enum : NSUInteger {MTLFunctionTypeVertex=1,MTLFunctionTypeFragment=2} MTLFunctionType;
 @protocol MTLFunction @end
+typedef enum : NSUInteger {MTLWindingClockwise=0,MTLWindingCounterClockwise=1} MTLWinding;
+typedef struct {double originX,originY,width,height,znear,zfar;} MTLViewport;
+typedef struct {NSUInteger x,y,width,height;} MTLScissorRect;
+@protocol MTLTexture
+@property(readonly) NSUInteger width,height;
+@end
+@protocol MTLRenderCommandEncoder
+- (void)setFrontFacingWinding:(MTLWinding)w;
+@end
+@interface MTLRenderPassColorAttachmentDescriptor : NSObject
+@property NSUInteger level;
+@end
+@interface MTLRenderPassColorAttachmentDescriptorArray : NSObject
+- (MTLRenderPassColorAttachmentDescriptor *)objectAtIndexedSubscript:(NSUInteger)i;
+@end
+@interface MTLRenderPassDescriptor : NSObject
+@property(readonly) MTLRenderPassColorAttachmentDescriptorArray *colorAttachments;
+@end
 @interface MTLRenderPipelineDescriptor : NSObject
 @property(readonly) id<MTLFunction> vertexFunction,fragmentFunction;
 @end
@@ -76,6 +99,9 @@ struct NmbLibrary; struct NmbFunction; struct NmbDevice;
 extern "C" { NmbLibrary *nmb_library_new(NmbDevice *,const void *,size_t,bool); const char *nmb_last_error(void); }
 static NmbDevice *gDevice;
 @interface NBObject : NSObject @end
+@interface NBTexture : NBObject
+@property(nonatomic) void *surface;
+@end
 @interface NBLibrary : NBObject
 @property(nonatomic) NmbLibrary *handle;
 @end
