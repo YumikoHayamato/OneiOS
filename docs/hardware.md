@@ -1303,8 +1303,8 @@ Next boot's log (kernel lines):
 DroidVMAudio: published Speaker=1 Mic=1 Actuator=1 as IOAudio2Devices (UIDs Speaker, Mic, Actuator x1; ...)
 ONEIOS HAPTIC: Actuator audio device published (UID "Actuator", mono 48 kHz S16)
 ONEIOS HAPTIC UI: on: /product/haptics closed-loop = 1 (... -> VirtualAudioDevice_Actuator -> the Actuator IOAudio2Device -> the host's actuator)
-ONEIOS HAPTIC: Actuator: I/O started by audiomxd (start 1)          (at the first haptic)
-ONEIOS HAPTIC: play 1: 20 ms, intensity N of 1000, 0 Hz (resonance)   (each tap; the first 24 are logged)
+ONEIOS HAPTIC: Actuator: I/O started by audiomxd (start 1)          (at the first haptic; since 2026-12-04 ", at <time>" follows)
+ONEIOS HAPTIC: play 1: 20 ms, intensity N of 1000, 0 Hz (resonance)   (each tap; since 2026-12-04 every one, with ", at <time>; <source>": the motor log below)
 ONEIOS HAPTIC: Actuator: I/O stopped: N periods, N loud, N requests to the motor so far
 ```
 In iOS's log: no `Haptics: unsupported` from `_UIKBFeedbackGenerator`. If the device is published and no `I/O
@@ -1393,7 +1393,7 @@ now counts (2026-11-13: host-tested; the hosted kernel built on the Linux PC (`H
 | Layer | Line | Says |
 |---|---|---|
 | Actuator's user clients (DroidVMAudio.cpp as staged) | `ONEIOS HAPTIC: Actuator: user client N opened by audiomxd`, `... asks for N channels at R Hz (the device: 1 at 48000 Hz: the same\|differs, refused ...)`, `... selector N refused`, `... maps memory type 0x...` (the first 24) | whether VirtualAudio opened the device at all, and whether it refused our format |
-| The device's I/O | `ONEIOS HAPTIC: Actuator: I/O started by audiomxd (start N)` and `I/O stopped: ...` (as before) | whether a VAD ran I/O |
+| The device's I/O | `ONEIOS HAPTIC: Actuator: I/O started by audiomxd (start N)` and `I/O stopped: ...` (as before; since 2026-12-04 every one, with its time, and `Actuator: StopIO N by X, at ...`) | whether a VAD ran I/O |
 | The samples | `ONEIOS HAPTIC: counters: Actuator N opens (N closed, last by X), N selectors (N StartIO, N StopIO, N refused, N formats asked, last S), N maps; N periods (N ms), N with samples, N loud, peak P of 32768` and `ONEIOS HAPTIC: counters: N requests to the motor \| vibrator service N requests \| /dev/oneios-haptic N frames \| bridge N vib + N stop + N impacts sent, N failed, N with no host actuator` (every 30 s while a figure moved; `oneios_haptic_report=0` leaves it out; two lines since take17: as one it passed the console's 255 bytes, so take16's log has it cut there, without its bridge part and with the next line begun in it) | whether samples reached the ring (`with samples`), were loud enough (`loud`, above 256), became requests and went over the bridge |
 | xnuhost's bridge | `haptics: effect N played on /dev/input/eventN: N ms, period N ms, level N (intensity N, N Hz asked)` (the first 8, then 16, 32, 64, ...), `haptics: counters: N requests from the guest (N vibrate, N stop; N replaced before they started), N effects played, N stopped, N failed on ...` (at 16, 32, ... and at the end) | whether the requests arrived and the force-feedback device took them |
 
