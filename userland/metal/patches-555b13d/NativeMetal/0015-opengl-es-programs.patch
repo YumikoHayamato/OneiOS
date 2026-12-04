@@ -85,8 +85,8 @@ swizzle (logged with the swizzle it had); oneios-gl-swizzle=0 (ONEIOS_GL_SWIZZLE
 differs: a shader that samples a depth texture reads depth in red only, not in green and blue.
 -[MTLTexture canGenerateMipmapLevels] answers NO (it was unanswered: the same value): YES would send glGenerateMipmap to
 the texture's own private generateMipmapLevel:slice:, which is not here; NO sends it to the blit encoder.
-Every problem the frontend notes in a GL process (a pass or a command buffer the runtime refused among them) goes to
-the log too, the first 48 that differ.
+Every line the frontend logs or notes as a problem in a GL process (a pass or a command buffer the runtime refused
+among them) goes to the log too, the first 96 that differ.
 ES 1 in that run: the fragment state (tag 2) was converted, the vertex state (tag 1) was not and the reason is in the
 probe's own log, which was not brought back; nothing changed for it here.
 Applies only after: 0013-opengl-es-renderer-calls.patch
@@ -103,17 +103,17 @@ GLEngine wrote in the same process. Programs with uniforms read through the buff
 the program is written out. Removable: yes (ONEIOS_METAL_SKIP=opengl-es-programs). After 0013 (it edits 0013's queue answer).
 
 diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
-index 56e6734..baf677a 100755
+index 56e6734..9d50520 100755
 --- a/NativeBridgeMetalFrontend.mm
 +++ b/NativeBridgeMetalFrontend.mm
-@@ -544,6 +544,7 @@ static bool harmlessProblem(NSString *what) {
-  return false;
- }
+@@ -546,6 +546,7 @@ static bool harmlessProblem(NSString *what) {
  static void noteProblem(NSString *what) {
-+ {void glProgramProblem(NSString *);glProgramProblem(what);}   // OneiOS (OpenGL ES programs): a GL app's are logged
   gProblems++;
   if(tQuietProblems)return;
++ {void glProgramProblem(NSString *);glProgramProblem(what);}   // OneiOS (OpenGL ES programs): a GL app's are logged
   std::lock_guard<std::mutex> lock(gProblemLock);
+  // The client's line shows its latest real problem (a later failure is what ends a process; the first one was often a harmless note).
+  if(!harmlessProblem(what)) {
 @@ -669,6 +670,10 @@ __attribute__((weak)) volatile uint32_t native_prime_scope;              // 0 no
  }
  static void refuseSurface(uint32_t step,IOSurfaceRef surface,MTLTextureDescriptor *d,NSUInteger plane,uint64_t offset,uint64_t row) {
@@ -278,7 +278,7 @@ index 56e6734..baf677a 100755
   }
   return made;
  }
-@@ -5573,6 +5649,521 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
+@@ -5573,6 +5649,523 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
  @protocol NBOriginalStitching
  - (NSString *)newDagStringWithGraphs:(NSArray<MTLFunctionStitchingGraph *> *)graphs;
  @end
@@ -472,8 +472,12 @@ index 56e6734..baf677a 100755
 +}
 +// What happens to GL programs, where it can be read after a session: <the process's temporary directory>/oneios-gl/programs.log
 +// (an app's os_log lines did not reach the guest's log files in run-gl1c). Each caller bounds its own lines.
++static thread_local bool tGLNoting=false;   // this thread is writing a line of the log: the line is not a problem to log again
 +void glProgramNote(NSString *line) {
-+ NBLOG(@"native-metal: GL: %@",line);
++ const bool nested=tGLNoting;
++ tGLNoting=true;
++ NBLOG(@"native-metal: GL: %@",line);   // (NBLOG hands its text to noteProblem, which hands a GL process's to glProgramProblem)
++ tGLNoting=nested;
 + static int file=-2;
 + static std::mutex lock;
 + std::lock_guard<std::mutex> guard(lock);
@@ -527,20 +531,17 @@ index 56e6734..baf677a 100755
 + }
 + glProgramNote([NSString stringWithFormat:@"unanswered: -[%s] (the caller gets zero)",key.c_str()]);
 +}
-+// Every problem the frontend notes in a GL process (a pass, a draw or a command buffer the runtime refused among them), the
-+// first 48 that differ.
++// Every line the frontend logs or notes as a problem in a GL process (NBLOG and noteProblem: a texture, a pass, a draw or a
++// command buffer the runtime refused among them), the first 96 that differ; not the log's own lines.
 +void glProgramProblem(NSString *what) {
-+ static thread_local bool inside=false;   // the log's own lines may note a problem
-+ if(inside || !what || !glProgramProcess())return;
++ if(tGLNoting || !what || !glProgramProcess())return;
 + static std::mutex lock;
 + static std::set<std::string> &seen=*new std::set<std::string>;
 + {
 +  std::lock_guard<std::mutex> guard(lock);
-+  if(seen.size()>=48 || !seen.insert(what.UTF8String?:"?").second)return;
++  if(seen.size()>=96 || !seen.insert(what.UTF8String?:"?").second)return;
 + }
-+ inside=true;
-+ glProgramNote([@"problem: " stringByAppendingString:what]);
-+ inside=false;
++ glProgramNote([@"the plug-in says: " stringByAppendingString:what]);
 +}
 +void glProgramTexture(uint32_t format,bool made) {
 + if(!glProgramProcess())return;
@@ -568,7 +569,8 @@ index 56e6734..baf677a 100755
 +// The swizzle to make the texture with. ONEIOS_GL_SWIZZLE=0 (oneios-gl-swizzle=0): the swizzle is kept, refused as before.
 +uint64_t glProgramSwizzle(uint64_t format,uint64_t usage,uint64_t swizzle) {
 + static const uint64_t kIdentity=(1ull<<32)|0x05040302u;   // MTLTextureSwizzleRed 2, Green 3, Blue 4, Alpha 5
-+ if(!(usage&(MTLTextureUsageShaderWrite|MTLTextureUsageRenderTarget)) || swizzle==kIdentity || !(swizzle>>32&1))return swizzle;
++ // (a usage of 0, Metal's "unknown", is every use)
++ if((usage && !(usage&(MTLTextureUsageShaderWrite|MTLTextureUsageRenderTarget))) || swizzle==kIdentity || !(swizzle>>32&1))return swizzle;
 + static const bool on=[]{const char *v=getenv("ONEIOS_GL_SWIZZLE");return !(v && !strcmp(v,"0"));}();
 + if(!on || !glProgramProcess())return swizzle;
 + static std::atomic<int> told{0};
@@ -800,7 +802,7 @@ index 56e6734..baf677a 100755
  @interface NBDeviceMethods : NSObject
  @end
  static void fillBaseLimits(id device);
-@@ -5718,7 +6309,10 @@ static void fillBaseLimits(id device);
+@@ -5718,7 +6311,10 @@ static void fillBaseLimits(id device);
  // its GLDFramebufferRec::updateState sums the colour attachments' bits per pixel and refuses them above maxFramebufferStorageBits
  // (the inherited _MTLDevice one is 0: every framebuffer GL_FRAMEBUFFER_UNSUPPORTED). 1024 = eight RGBA32 attachments: this GPU has
  // no tile memory budget of its own.
@@ -812,7 +814,7 @@ index 56e6734..baf677a 100755
  - (NSUInteger)maxFramebufferStorageBits {return 1024;}
  - (id<MTLCommandQueue>)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)count {
   NmbQueue *handle=nmb_queue_new_with_max_command_buffer_count(gDevice,count);
-@@ -5930,6 +6524,25 @@ static void reportUnreadableLibrary(NSString *path) {
+@@ -5930,6 +6526,25 @@ static void reportUnreadableLibrary(NSString *path) {
    if(handler)handler(library,error);
   });
  }
@@ -838,7 +840,7 @@ index 56e6734..baf677a 100755
  // Function stitching (Core Image makes its kernels so: a DAG of ci_stdlib_stitchable's functions with builtin and buffer nodes) is the
  // front end's request 14, as Metal's own MTLLibraryBuilder writes it: u32 fourcc tags, 'dag ' and the graphs' DAG text NUL-terminated,
  // 'numf' and the u32 count of functions, then for each function 'bitc', the u32 size and its wrapped bitcode. The reply is a metallib
-@@ -6139,6 +6752,8 @@ static void computeRefused(id<MTLFunction> function,NSString *why) {
+@@ -6139,6 +6754,8 @@ static void computeRefused(id<MTLFunction> function,NSString *why) {
        (unsigned long)d.fragmentLinkedFunctions.functions.count,(unsigned long)d.fragmentLinkedFunctions.privateFunctions.count,
        [names componentsJoinedByString:@","],(unsigned long)d.fragmentPreloadedLibraries.count,gStitchMade.load(),
        gStitchMade.load()+gStitchFailed.load(),gCompilerLoaded];
@@ -847,7 +849,7 @@ index 56e6734..baf677a 100755
    static std::atomic<int> told{0};
    if(told.fetch_add(1)<64)NBLOG(@"native-metal: render pipeline refused: %@",why);else noteProblem([@"render pipeline: " stringByAppendingString:why]);
    if(error)*error=nbError([@"render pipeline: " stringByAppendingString:why]);
-@@ -6285,6 +6900,7 @@ static uint64_t icbFlag(id d,const char *name,bool fallback) {
+@@ -6285,6 +6902,7 @@ static uint64_t icbFlag(id d,const char *name,bool fallback) {
   NmbDepthStencil *handle=nmb_depth_stencil_new(gDevice,&s);
   if(!handle){NBLOG(@"native-metal: depth/stencil state refused: %@",lastError());return nil;}
   NBDepthStencil *state=[NBDepthStencil new];state.handle=handle;

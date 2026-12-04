@@ -131,9 +131,10 @@ static NSString *ir_module_text(const void *ir) {
   if (!generate || !context_create || !context_dispose || !module_dispose || !print || !dispose_message) return nil;
   uint32_t len = 0, tag = 0;
   memcpy(&len, ir, 4);
-  if (len < 28) return nil;
+  if (len < 8) return nil;
   memcpy(&tag, (const uint8_t *)ir + 4, 4);
-  if (tag != 3) return nil;
+  // v14: ES 1's fixed-function states too (tags 1 and 2), not only a GLSL program's stream (tag 3)
+  if (!(tag == 3 && len >= 28) && tag != 1 && tag != 2) return nil;
   void *context = context_create();
   if (!context) return nil;
   NSString *text = nil;
