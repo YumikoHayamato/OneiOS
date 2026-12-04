@@ -111,8 +111,13 @@ ALL="oneios-prewarm=1 oneios-prewarm-max=2048 oneios-screenrec=1 oneios-addon-se
 T23ARGS="oneios-disable-jobs=com.apple.accessibility.axassetsd,com.apple.aonsensed,com.apple.prngseedd"
 ARGS="$T18ARGS $JOBS $ALL $T23ARGS${ONEIOS_ARGS_MORE:+ $ONEIOS_ARGS_MORE}"
 opts=(--swiotlb 32 --cpus 6 --display 720x1560 --scale 2 --hz 120 --shared-ram --gpu-scanout --audio --wifi --bridge)
-loader_ok() { python3 -I "$CHECK" --loader "$L" --profile "$1" --require loader >/dev/null 2>&1; }
-if loader_ok take25; then
+# loader_has ITEM: the loader passes this one item of the baseline (each option group is asked by itself: the repo's
+# loader of 2026-12-03 has --trust-inbox and not take25's options, take23's the other way round)
+loader_has() {
+  python3 -I "$CHECK" --loader "$L" --json "$OUT/$NAME.loader.json" >/dev/null 2>&1 || true
+  python3 -I -c 'import json,sys; sys.exit(0 if sys.argv[2] in json.load(open(sys.argv[1]))["passed"] else 1)' "$OUT/$NAME.loader.json" "$1"
+}
+if loader_has loader.take-options; then
   [ -f "$PRIME" ] || die "$PRIME is not there (ONEIOS_PRIME: the shader priming list)"
   [ -f "$IDT" ] || die "$IDT is not there (ONEIOS_IDT: the device tree the identity is read from)"
   opts+=(--jetsam-product V54 --gpu-addon "$ADDON" --prime-list "$PRIME" --identity-tree "$IDT" --identity-groups artwork,memclass
@@ -120,7 +125,9 @@ if loader_ok take25; then
 else
   log "LOADER: $L has not take25's options (--jetsam-product, --identity-*, --prime-list, --gpu-addon): the Images will lack V54, the identity and the priming list"
 fi
-if loader_ok parity && [ -d "$INBOX" ]; then opts+=(--trust-inbox "$INBOX"); else log "loader: no --trust-inbox (the loader has not the option, or $INBOX is not there)"; fi
+if ! loader_has loader.trust-inbox; then log "LOADER: $L has no --trust-inbox: apps installed on the phone will not be trusted by these Images"
+elif [ -d "$INBOX" ]; then opts+=(--trust-inbox "$INBOX"); log "loader: --trust-inbox $INBOX"
+else log "loader: no --trust-inbox: $INBOX is not there (ONEIOS_INBOX)"; fi
 image() {   # image OUT RAM
   "$L" "$S/kernel.kc" "$1" --ram-mib "$2" --image "$S" "${opts[@]}" --args-add "$ARGS" > "$1.log" 2>&1 || { tail -5 "$1.log" | tee -a "$LOG"; die "the loader failed for $1"; }
   grep -i 'trust caches' "$1.log" | tee -a "$LOG" || true

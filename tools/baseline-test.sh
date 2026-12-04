@@ -24,6 +24,10 @@ T25=(--image "$I25" --addon "$T/take25/ALL-metal-apps.gpuaddon" --trust "$T/take
 
 # 1. take25, the last validated build, has everything of its own profile
 run "take25 passes --profile take25" "$I25" --profile take25 "${T25[@]}" --expect-missing ''
+if [ -e "$I25" ]; then   # the same without --expect-missing: the real exit status, --require included
+  ran=$((ran + 1)); "${C[@]}" --profile take25 "${T25[@]}" > /dev/null 2>&1; rc=$?
+  if [ $rc = 0 ]; then echo "ok   take25 passes --profile take25 (exit 0, every required component checked)"; else fail=1; echo "FAIL take25 --profile take25: exit $rc, not 0"; fi
+fi
 # 2. take25 at parity misses exactly the gains proven after it (GL Probe is advisory)
 GAINS=kernel.arm64-nonplatform,kernel.owner-trust-runtime,kernel.psci-restart-off,metal.gles,addon.yumi-installer,addon.oslog,tool.psci-restart-loop
 run "take25 at parity misses the 7 gains" "$I25" "${T25[@]}" --expect-missing "$GAINS"
