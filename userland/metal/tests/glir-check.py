@@ -230,19 +230,19 @@ def check_frontend(path):
     blocks = re.findall(r'^ \{// OneiOS \(OpenGL ES programs\).*?^ \}\n', source, re.M | re.S)
     lines = re.findall(r'^ \{void glProgram\w+\([^;]*;glProgram\w+\([^;]*;\}.*\n', source, re.M)
     answers = re.findall(r'^- \(\w+\)(?:set(?:ViewportTransformEnabled|AlphaTestReferenceValue|PrimitiveRestartEnabled|DepthCleared|StencilCleared)\b'
-                         r'|(?:reads|writes)(?:Depth|Stencil) ).*\n', source, re.M)
+                         r'|(?:reads|writes)(?:Depth|Stencil) |canGenerateMipmapLevels ).*\n', source, re.M)
     answers += re.findall(r'^- \(void\)setColorResolveTexture:.*?^\}\n', source, re.M | re.S)
     blit = re.findall(r'^- \(void\)copyFromTexture:[^{]*options:\(MTLBlitOption\)options \{\n \(void\)options;\n.*?^\}\n', source, re.M | re.S)
     calls = re.findall(r'^  void glProgram(?:Pass|PipelineRefused)\(.*\n  glProgram.*\n', source, re.M)
     found = (len(blocks), len(lines), len(answers), len(blit), len(calls))
-    if found != (4, 4, 11, 1, 2):
-        sys.exit('glir-check: %s: NativeMetal 0015 outside its section: %r blocks, lines, answers, copies, calls found, (4, 4, 11, 1, 2) expected'
+    if found != (5, 5, 12, 1, 2):
+        sys.exit('glir-check: %s: NativeMetal 0015 outside its section: %r blocks, lines, answers, copies, calls found, (5, 5, 12, 1, 2) expected'
                  % (path, found))
     parts.append('@interface NBRenderEncoder : NSObject\n@end\n@implementation NBRenderEncoder\n%s%s'
                  '- (void)hunks:(MTLViewport)v scissor:(MTLScissorRect)r winding:(MTLWinding)w step:(uint32_t)step surface:(IOSurfaceRef)surface\n'
-                 '   texture:(MTLTextureDescriptor *)d {\n%s (void)v;(void)r;(void)w;\n}\n@end\n'
+                 '   texture:(MTLTextureDescriptor *)d out:(NmbTextureDescriptor *)out {\n%s (void)v;(void)r;(void)w;\n}\n@end\n'
                  'static void calls(id made,MTLRenderPassDescriptor *d,id t0,MTLRenderPipelineDescriptor *p,NSString *why) {\n%s}\n'
-                 'static void lines(NSInvocation *invocation,uint32_t format,bool made,id state,MTLDepthStencilDescriptor *d) {\n%s}\n'
+                 'static void lines(NSInvocation *invocation,uint32_t format,bool made,id state,MTLDepthStencilDescriptor *d,NSString *what) {\n%s}\n'
                  % (''.join(answers), ''.join(blit), ''.join(blocks),
                     ''.join(calls).replace('glProgramPipelineRefused(d,why)', 'glProgramPipelineRefused(p,why)'), ''.join(lines)))
     with tempfile.TemporaryDirectory(prefix='glir-check-') as folder:

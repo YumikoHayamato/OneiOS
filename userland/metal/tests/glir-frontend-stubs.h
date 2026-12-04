@@ -89,6 +89,8 @@ typedef struct {NSUInteger x,y,z;} MTLOrigin; typedef struct {NSUInteger width,h
 @property(readonly) id allObjects;
 @end
 typedef struct __IOSurface *IOSurfaceRef; extern "C" uint32_t IOSurfaceGetPixelFormat(IOSurfaceRef);
+struct NmbTextureDescriptor {uint64_t format,usage,swizzle;};
+enum {MTLTextureUsageShaderWrite=2,MTLTextureUsageRenderTarget=4};
 @interface MTLTextureDescriptor : NSObject
 @property NSUInteger pixelFormat,width,height;
 @end

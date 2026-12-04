@@ -60,6 +60,9 @@
 //   oneios-gl-answers=0        ONEIOS_GL_ANSWERS=0 (NativeMetal 0015, third round): three answers to the OpenGL ES renderer as
 //                              they were before it: isComplete of textures and buffers zero, the blit copy with options
 //                              dropped, the depth/stencil state's readsDepth/writesDepth/readsStencil/writesStencil zero
+//   oneios-gl-swizzle=0        ONEIOS_GL_SWIZZLE=0 (NativeMetal 0015, fourth round): an OpenGL ES app's texture that is rendered into
+//                              keeps the swizzle the renderer gives it (every depth renderbuffer's), which the runtime
+//                              refuses: no depth buffer, nothing drawn, as before; ON without it: made without the swizzle
 //   oneios-gl-flip=1           ONEIOS_GL_FLIP=1 (NativeMetal 0015, an experiment): an OpenGL ES pass into a texture over an
 //                              IOSurface is mirrored top to bottom once more (with oneios-gl-yinvert=0: whatever the
 //                              attachment says); OFF without it
@@ -135,6 +138,7 @@ __attribute__((constructor)) static void apply() {
         {"oneios-gl-dump=1", "ONEIOS_GL_DUMP", "1"},                   // NativeMetal 0015 (a diagnostic)
         {"oneios-gl-yinvert=0", "ONEIOS_GL_YINVERT", "0"},             // NativeMetal 0015 (GL drawables upside down again)
         {"oneios-gl-answers=0", "ONEIOS_GL_ANSWERS", "0"},             // NativeMetal 0015 (third round's answers off)
+        {"oneios-gl-swizzle=0", "ONEIOS_GL_SWIZZLE", "0"},             // NativeMetal 0015 (depth renderbuffers refused again)
         {"oneios-gl-flip=1", "ONEIOS_GL_FLIP", "1"},                   // NativeMetal 0015 (an experiment)
     };
     for (const Flag &flag : flags)

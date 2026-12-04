@@ -76,6 +76,19 @@ bitcode, tag 0) is respelled as a module: printed as text, the same strings repl
 Which of these, if any, is what stops the two games is not known: none of their processes left a trace. (2), (3) and
 (4) change what the renderer is told and have one switch: oneios-gl-answers=0 (ONEIOS_GL_ANSWERS=0) gives the zero and
 the dropped copy back. isComplete is zero as before in a process without a GL context.
+Fourth round (run-gl4c, 2026-12-04: GL Probe v13). The cause of the black games: every square with a depth renderbuffer
+drew nothing, GL_INVALID_FRAMEBUFFER_OPERATION at the first draw, and the log said why: "texture of Metal format 252
+REFUSED: ... Texture(SwizzleWithWrites)". The renderer gives each depth and stencil texture a swizzle (GL reads depth
+as luminance) with the private writeSwizzleEnabled, a renderbuffer is a render target, and the runtime refuses a
+swizzle on a texture with write usage as plain Metal does. In a GL process such a texture is now made without the
+swizzle (logged with the swizzle it had); oneios-gl-swizzle=0 (ONEIOS_GL_SWIZZLE=0) keeps it, refused as before. What
+differs: a shader that samples a depth texture reads depth in red only, not in green and blue.
+-[MTLTexture canGenerateMipmapLevels] answers NO (it was unanswered: the same value): YES would send glGenerateMipmap to
+the texture's own private generateMipmapLevel:slice:, which is not here; NO sends it to the blit encoder.
+Every problem the frontend notes in a GL process (a pass or a command buffer the runtime refused among them) goes to
+the log too, the first 48 that differ.
+ES 1 in that run: the fragment state (tag 2) was converted, the vertex state (tag 1) was not and the reason is in the
+probe's own log, which was not brought back; nothing changed for it here.
 Applies only after: 0013-opengl-es-renderer-calls.patch
 Switch: oneios-gl-programs=0 (ONEIOS_GL_PROGRAMS=0) leaves the functions Apple's, as before the patch. oneios-gl-dump=1
 (ONEIOS_GL_DUMP=1), a diagnostic: every program's IR, module text and AIR are written to the process's temporary directory
@@ -90,10 +103,18 @@ GLEngine wrote in the same process. Programs with uniforms read through the buff
 the program is written out. Removable: yes (ONEIOS_METAL_SKIP=opengl-es-programs). After 0013 (it edits 0013's queue answer).
 
 diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
-index 56e6734..4d5f5d2 100755
+index 56e6734..baf677a 100755
 --- a/NativeBridgeMetalFrontend.mm
 +++ b/NativeBridgeMetalFrontend.mm
-@@ -669,6 +669,10 @@ __attribute__((weak)) volatile uint32_t native_prime_scope;              // 0 no
+@@ -544,6 +544,7 @@ static bool harmlessProblem(NSString *what) {
+  return false;
+ }
+ static void noteProblem(NSString *what) {
++ {void glProgramProblem(NSString *);glProgramProblem(what);}   // OneiOS (OpenGL ES programs): a GL app's are logged
+  gProblems++;
+  if(tQuietProblems)return;
+  std::lock_guard<std::mutex> lock(gProblemLock);
+@@ -669,6 +670,10 @@ __attribute__((weak)) volatile uint32_t native_prime_scope;              // 0 no
  }
  static void refuseSurface(uint32_t step,IOSurfaceRef surface,MTLTextureDescriptor *d,NSUInteger plane,uint64_t offset,uint64_t row) {
   gSurfaceRefusals++;
@@ -104,7 +125,7 @@ index 56e6734..4d5f5d2 100755
   SurfaceRefusal r={step,surface?IOSurfaceGetPixelFormat(surface):0,surface?(uint32_t)IOSurfaceGetPlaneCount(surface):0,(uint32_t)plane,
                     d?(uint32_t)d.pixelFormat:0,offset,row,surface?IOSurfaceGetAllocSize(surface):0,d?d.width:0,d?d.height:0,
                     surface?IOSurfaceGetWidth(surface):0,surface?IOSurfaceGetHeight(surface):0,textureRotation(d),textureFlag(d,"framebufferOnly")};
-@@ -831,6 +835,7 @@ static void refreshConvertedYCbCr(id<MTLTexture> texture) {
+@@ -831,6 +836,7 @@ static void refreshConvertedYCbCr(id<MTLTexture> texture) {
   }
  }
  static void noteFormat(uint32_t format,bool made) {
@@ -112,7 +133,7 @@ index 56e6734..4d5f5d2 100755
   std::lock_guard<std::mutex> lock(gProblemLock);
   if(!made)gTextureRefusals++;
   for(unsigned i=0;i<gFormatCount;i++)if(gFormats[i]==format)return;
-@@ -1169,6 +1174,7 @@ static NSMethodSignature *missingSignature(id self,SEL selector) {
+@@ -1169,6 +1175,7 @@ static NSMethodSignature *missingSignature(id self,SEL selector) {
  // no return value (setting one traps in NSInvocation, SpringBoard crashed at launch) and a struct or double is answered with zeroes
  // of its own size.
  static void answerMissing(NSInvocation *invocation) {
@@ -120,7 +141,7 @@ index 56e6734..4d5f5d2 100755
   const NSUInteger length=invocation.methodSignature.methodReturnLength;
   if(!length)return;
   alignas(16) unsigned char zero[256]={};
-@@ -1277,7 +1283,8 @@ static void waitForResource(id resource);
+@@ -1277,7 +1284,8 @@ static void waitForResource(id resource);
  - (uint64_t)protectionOptions {return 0;} \
  - (id<MTLHeap>)heap {return _parentHeap;} \
  - (int)setOwnerWithIdentity:(unsigned)identity {(void)identity;return 46; /* KERN_NOT_SUPPORTED */} \
@@ -130,7 +151,29 @@ index 56e6734..4d5f5d2 100755
  // What this process's Metal calls asked for and still hold, against what the runtime holds for them (nmb_memory_row): [0] textures of
  // their own memory, [1] buffers of their own memory, [2] heaps; bytes (the runtime's size of each) and counts. Views, textures over
  // buffers, heaps or IOSurfaces and no-copy buffers own no memory of their own and are not counted.
-@@ -2340,6 +2347,11 @@ static NBFunction *ciKernelFunction(NBLibrary *library,NSString *name) {
+@@ -1642,6 +1650,10 @@ static bool textureDescriptor(MTLTextureDescriptor *d,NmbTextureDescriptor *out)
+  if(!d)return false;
+  *out={(uint64_t)d.textureType,(uint64_t)d.pixelFormat,d.width,d.height,d.depth,d.mipmapLevelCount,d.sampleCount,d.arrayLength,(uint64_t)d.usage,(uint64_t)d.resourceOptions,
+        textureRotation(d),textureFlag(d,"framebufferOnly"),textureFlag(d,"isDrawable"),packedSwizzle(d.swizzle)};
++ {// OneiOS (OpenGL ES programs): a GL app's swizzle on a texture it also renders into is left out (glProgramSwizzle)
++  uint64_t glProgramSwizzle(uint64_t,uint64_t,uint64_t);
++  out->swizzle=glProgramSwizzle(out->format,out->usage,out->swizzle);
++ }
+  if(singleSample() && out->samples>1) {
+   out->samples=1;
+   if(out->type==MTLTextureType2DMultisample)out->type=MTLTextureType2D;
+@@ -1727,6 +1739,10 @@ static std::atomic<uint64_t> gSurfacesByCommand;   // surface textures made comm
+ // OneiOS (OpenGL ES): AppleMetalGLRenderer reads -[MTLTexture swizzleKey], the four MTLTextureSwizzle bytes, red lowest (identity
+ // 0x05040302); unanswered it is answerMissing's 0, every channel zero. The descriptor's packed form holds the same bytes under
+ // its bit 32 (set by nmb_texture_describe for every texture and view).
++// OneiOS (OpenGL ES programs): -[MTLTexture canGenerateMipmapLevels] (private), which AppleMetalGLRenderer asks before it has
++// the texture itself make its mipmaps on the CPU (the private generateMipmapLevel:slice:, which is not here): NO, said
++// rather than left unanswered, so glGenerateMipmap goes to the blit encoder's generateMipmapsForTexture:, which is.
++- (BOOL)canGenerateMipmapLevels {return NO;}
+ - (NSUInteger)swizzleKey {const uint64_t s=_descriptor.swizzle;return ((s>>32)&1)?(NSUInteger)(uint32_t)s:(NSUInteger)0x05040302u;}
+ - (MTLTextureSwizzleChannels)swizzle {
+  const uint64_t s=_descriptor.swizzle;
+@@ -2340,6 +2356,11 @@ static NBFunction *ciKernelFunction(NBLibrary *library,NSString *name) {
  @end
  @implementation NBDepthStencil
  - (void)dealloc {DetailSpan timing(13,(uintptr_t)_handle);nmb_depth_stencil_release(_handle);}
@@ -142,7 +185,7 @@ index 56e6734..4d5f5d2 100755
  @end
  
  // ---- indirect command buffers ----
-@@ -3610,7 +3622,33 @@ static uint64_t encodeCommandOf(id object) {
+@@ -3610,7 +3631,33 @@ static uint64_t encodeCommandOf(id object) {
   if(gDrawStats)[self noteState:kDSDepth key:0 object:(__bridge const void *)state value:0];
   ENCODE([self check:nmb_render_set_depth_stencil(self.handle,state?[(NBDepthStencil *)state handle]:nullptr) what:"setDepthStencilState"]);
  }
@@ -176,7 +219,7 @@ index 56e6734..4d5f5d2 100755
   const std::array<double,6> values={v.originX,v.originY,v.width,v.height,v.znear,v.zfar};
   if(dumpMaybe(self.commandBuffer) && dumpShown(self.dumpDraws+1))dumpLine(self.commandBuffer,[NSString stringWithFormat:@"pass %u viewport %g,%g %gx%g depth %g..%g",self.commandBuffer.dumpPasses,
                                                   v.originX,v.originY,v.width,v.height,v.znear,v.zfar]);
-@@ -3631,6 +3669,14 @@ static uint64_t encodeCommandOf(id object) {
+@@ -3631,6 +3678,14 @@ static uint64_t encodeCommandOf(id object) {
   ENCODE([self check:nmb_render_set_scissors(self.handle,values.data(),count) what:"setScissorRects"]);
  }
  - (void)setScissorRect:(MTLScissorRect)r {
@@ -191,7 +234,7 @@ index 56e6734..4d5f5d2 100755
   const std::array<uint64_t,4> values={r.x,r.y,r.width,r.height};
   [self noteScissor:&r count:1];
   if(dumpMaybe(self.commandBuffer) && dumpShown(self.dumpDraws+1))dumpLine(self.commandBuffer,[NSString stringWithFormat:@"pass %u scissor %lu,%lu %lux%lu",self.commandBuffer.dumpPasses,
-@@ -3646,7 +3692,13 @@ static uint64_t encodeCommandOf(id object) {
+@@ -3646,7 +3701,13 @@ static uint64_t encodeCommandOf(id object) {
   if(gDrawStats)[self noteState:kDSOther key:UINT32_MAX object:nullptr value:0];ENCODE([self check:nmb_render_set_raster(self.handle,cull.unsignedLongLongValue,winding.unsignedLongLongValue,fill.unsignedLongLongValue) what:"raster state"]);
  }
  - (void)setCullMode:(MTLCullMode)m {objc_setAssociatedObject(self,"cull",@(m),OBJC_ASSOCIATION_RETAIN);[self raster];}
@@ -206,7 +249,7 @@ index 56e6734..4d5f5d2 100755
  - (void)setTriangleFillMode:(MTLTriangleFillMode)f {objc_setAssociatedObject(self,"fill",@(f),OBJC_ASSOCIATION_RETAIN);[self raster];}
  - (void)setDepthBias:(float)bias slopeScale:(float)slope clamp:(float)clamp {
   if(gDrawStats)[self noteState:kDSOther key:UINT32_MAX object:nullptr value:0];ENCODE([self check:nmb_render_set_depth_bias(self.handle,bias,slope,clamp) what:"setDepthBias"]);
-@@ -3899,6 +3951,18 @@ static uint64_t encodeCommandOf(id object) {
+@@ -3899,6 +3960,18 @@ static uint64_t encodeCommandOf(id object) {
   if(![self icbs:NB_OBJECTS(b) count:1])return;
   ENCODE([self check:nmb_blit_reset_icb(self.handle,[(NBIndirectCommandBuffer *)b handle],r.location,r.length,true) what:"optimizeIndirectCommandBuffer"]);
  }
@@ -225,7 +268,7 @@ index 56e6734..4d5f5d2 100755
  - (void)copyFromTexture:(id<MTLTexture>)s sourceSlice:(NSUInteger)ss sourceLevel:(NSUInteger)sl sourceOrigin:(MTLOrigin)so sourceSize:(MTLSize)z
                toTexture:(id<MTLTexture>)d destinationSlice:(NSUInteger)ds destinationLevel:(NSUInteger)dl destinationOrigin:(MTLOrigin)dO {
   if(![self textures:NB_OBJECTS(s,d) count:2])return;
-@@ -4523,6 +4587,9 @@ static void noteSampleBuffers(id attachments,const char *what) {
+@@ -4523,6 +4596,9 @@ static void noteSampleBuffers(id attachments,const char *what) {
    }
    ((NBRenderEncoder *)made).passKey=(t0?(uint64_t)t0.pixelFormat:0)|((uint64_t)d.colorAttachments[0].loadAction<<16)|
     (uint64_t)([(id)t0 isKindOfClass:[NBTexture class]] && ((NBTexture *)t0).surface?1:0)<<18|big<<19;
@@ -235,7 +278,7 @@ index 56e6734..4d5f5d2 100755
   }
   return made;
  }
-@@ -5573,6 +5640,485 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
+@@ -5573,6 +5649,521 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
  @protocol NBOriginalStitching
  - (NSString *)newDagStringWithGraphs:(NSArray<MTLFunctionStitchingGraph *> *)graphs;
  @end
@@ -484,6 +527,21 @@ index 56e6734..4d5f5d2 100755
 + }
 + glProgramNote([NSString stringWithFormat:@"unanswered: -[%s] (the caller gets zero)",key.c_str()]);
 +}
++// Every problem the frontend notes in a GL process (a pass, a draw or a command buffer the runtime refused among them), the
++// first 48 that differ.
++void glProgramProblem(NSString *what) {
++ static thread_local bool inside=false;   // the log's own lines may note a problem
++ if(inside || !what || !glProgramProcess())return;
++ static std::mutex lock;
++ static std::set<std::string> &seen=*new std::set<std::string>;
++ {
++  std::lock_guard<std::mutex> guard(lock);
++  if(seen.size()>=48 || !seen.insert(what.UTF8String?:"?").second)return;
++ }
++ inside=true;
++ glProgramNote([@"problem: " stringByAppendingString:what]);
++ inside=false;
++}
 +void glProgramTexture(uint32_t format,bool made) {
 + if(!glProgramProcess())return;
 + static std::atomic<int> told{0},refused{0};
@@ -498,6 +556,27 @@ index 56e6734..4d5f5d2 100755
 + for(char &c:code)if(c && (c<32 || c>126))c='?';
 + glProgramNote([NSString stringWithFormat:@"texture over an IOSurface REFUSED at step %u: surface format '%s' (%#x), Metal format %u, %llux%llu",step,code,
 +                surfaceFormat,pixelFormat,(unsigned long long)width,(unsigned long long)height]);
++}
++// A swizzle on a texture that is also rendered into or written by shaders. The renderer gives every depth and stencil texture
++// one (GL reads depth as luminance: red, red, red, one; GLDTextureRec::getMetalSwizzleKey) with the private
++// writeSwizzleEnabled, and a renderbuffer is a render target; the runtime refuses the pair as plain Metal does
++// (Texture(SwizzleWithWrites)), so every depth renderbuffer was refused, the framebuffer was incomplete at the first draw
++// (GL_INVALID_FRAMEBUFFER_OPERATION, 0x0506) and a game with a depth buffer drew nothing at all (GL Probe v13's squares 2
++// to 5, run-gl4c; Geometry Dash, Hill Climb Racing). In a GL process such a texture is made without the swizzle: what is
++// rendered into it and its depth test are the same; a shader that samples it reads its own channels (a depth texture's
++// red is its depth, as with the swizzle; green and blue are not copies of it and alpha is not one).
++// The swizzle to make the texture with. ONEIOS_GL_SWIZZLE=0 (oneios-gl-swizzle=0): the swizzle is kept, refused as before.
++uint64_t glProgramSwizzle(uint64_t format,uint64_t usage,uint64_t swizzle) {
++ static const uint64_t kIdentity=(1ull<<32)|0x05040302u;   // MTLTextureSwizzleRed 2, Green 3, Blue 4, Alpha 5
++ if(!(usage&(MTLTextureUsageShaderWrite|MTLTextureUsageRenderTarget)) || swizzle==kIdentity || !(swizzle>>32&1))return swizzle;
++ static const bool on=[]{const char *v=getenv("ONEIOS_GL_SWIZZLE");return !(v && !strcmp(v,"0"));}();
++ if(!on || !glProgramProcess())return swizzle;
++ static std::atomic<int> told{0};
++ if(told.fetch_add(1)<8)
++  glProgramNote([NSString stringWithFormat:@"texture of Metal format %llu with usage %#llx and the swizzle %llu %llu %llu %llu (red..alpha: 0 zero, 1 one, 2 red, 3 green, 4 blue, 5 alpha): made without the swizzle",
++                 (unsigned long long)format,(unsigned long long)usage,(unsigned long long)(swizzle&255),(unsigned long long)(swizzle>>8&255),
++                 (unsigned long long)(swizzle>>16&255),(unsigned long long)(swizzle>>24&255)]);
++ return 0;
 +}
 +// -[MTLResource isComplete] (private): whether no command buffer still in flight uses the resource. The renderer asks before it
 +// writes a texture's or a buffer's bytes in place (gldModifyTexSubImage, gldTestObject) and before it makes mipmaps on the CPU;
@@ -721,7 +800,7 @@ index 56e6734..4d5f5d2 100755
  @interface NBDeviceMethods : NSObject
  @end
  static void fillBaseLimits(id device);
-@@ -5718,7 +6264,10 @@ static void fillBaseLimits(id device);
+@@ -5718,7 +6309,10 @@ static void fillBaseLimits(id device);
  // its GLDFramebufferRec::updateState sums the colour attachments' bits per pixel and refuses them above maxFramebufferStorageBits
  // (the inherited _MTLDevice one is 0: every framebuffer GL_FRAMEBUFFER_UNSUPPORTED). 1024 = eight RGBA32 attachments: this GPU has
  // no tile memory budget of its own.
@@ -733,7 +812,7 @@ index 56e6734..4d5f5d2 100755
  - (NSUInteger)maxFramebufferStorageBits {return 1024;}
  - (id<MTLCommandQueue>)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)count {
   NmbQueue *handle=nmb_queue_new_with_max_command_buffer_count(gDevice,count);
-@@ -5930,6 +6479,25 @@ static void reportUnreadableLibrary(NSString *path) {
+@@ -5930,6 +6524,25 @@ static void reportUnreadableLibrary(NSString *path) {
    if(handler)handler(library,error);
   });
  }
@@ -759,7 +838,7 @@ index 56e6734..4d5f5d2 100755
  // Function stitching (Core Image makes its kernels so: a DAG of ci_stdlib_stitchable's functions with builtin and buffer nodes) is the
  // front end's request 14, as Metal's own MTLLibraryBuilder writes it: u32 fourcc tags, 'dag ' and the graphs' DAG text NUL-terminated,
  // 'numf' and the u32 count of functions, then for each function 'bitc', the u32 size and its wrapped bitcode. The reply is a metallib
-@@ -6139,6 +6707,8 @@ static void computeRefused(id<MTLFunction> function,NSString *why) {
+@@ -6139,6 +6752,8 @@ static void computeRefused(id<MTLFunction> function,NSString *why) {
        (unsigned long)d.fragmentLinkedFunctions.functions.count,(unsigned long)d.fragmentLinkedFunctions.privateFunctions.count,
        [names componentsJoinedByString:@","],(unsigned long)d.fragmentPreloadedLibraries.count,gStitchMade.load(),
        gStitchMade.load()+gStitchFailed.load(),gCompilerLoaded];
@@ -768,7 +847,7 @@ index 56e6734..4d5f5d2 100755
    static std::atomic<int> told{0};
    if(told.fetch_add(1)<64)NBLOG(@"native-metal: render pipeline refused: %@",why);else noteProblem([@"render pipeline: " stringByAppendingString:why]);
    if(error)*error=nbError([@"render pipeline: " stringByAppendingString:why]);
-@@ -6285,6 +6855,7 @@ static uint64_t icbFlag(id d,const char *name,bool fallback) {
+@@ -6285,6 +6900,7 @@ static uint64_t icbFlag(id d,const char *name,bool fallback) {
   NmbDepthStencil *handle=nmb_depth_stencil_new(gDevice,&s);
   if(!handle){NBLOG(@"native-metal: depth/stencil state refused: %@",lastError());return nil;}
   NBDepthStencil *state=[NBDepthStencil new];state.handle=handle;
