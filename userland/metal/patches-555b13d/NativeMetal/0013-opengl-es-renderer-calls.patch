@@ -1,0 +1,100 @@
+OneiOS, stack 555b13d (NativeMetal 935c468), patches-555b13d/NativeMetal/0013: OpenGL ES. The answers AppleMetalGLRenderer
+(iOS 27's OpenGL ES over Metal: EAGLContext, GLKit, CAEAGLLayer) asks of the device, its textures and its render encoders and
+that the frontend lacked. The same answers userland/metal/build.sh stages on the stack 624bab3's frontend (b0d6a07), where CI
+built them on 2026-12-02/03 (GL Probe v5-v8, userland/glprobe); here they are a patch, because 935c468's frontend differs at
+three of the five places (it has -[NBTexture swizzle] from the runtime's descriptor, a queue made with the runtime's
+max-command-buffer call, and a single-sample pass path that reads the store action).
+Upstream: none (OneiOS).
+What: (1) the device answers newCommandQueueWithDescriptor: with an ordinary queue (GLDContextRec::initWithShareGroup asks one
+with isOpenGLQueue YES and maxCommandBufferCount 8 and fails the context on nil: gliCreateContextWithShared 10016, EAGLContext
+nil; the frontend's answerMissing answered nil) and maxFramebufferStorageBits 1024 (GLDFramebufferRec::updateState sums the
+colour attachments' bits per pixel and refuses them above it; _MTLDevice's own is 0, so every framebuffer was
+GL_FRAMEBUFFER_UNSUPPORTED; 1024 = eight RGBA32 attachments). (2) -[NBTexture swizzleKey]: the four MTLTextureSwizzle bytes,
+red lowest, from the descriptor the runtime gives every texture and view (identity 0x05040302 where it gave none);
+answerMissing's 0 made every channel zero. -[NBTexture swizzle] is 935c468's own and is not touched. (3) A pass attachment
+whose store action is MTLStoreActionUnknown is Store, or StoreAndMultisampleResolve with a resolve texture (the renderer
+begins its passes with Unknown and decides at the pass's end); the single-sample path's "resolves" test reads the same value,
+so a resolve target is written there too. (4) NBRenderEncoder takes setColorStoreAction:atIndex:, setDepthStoreAction:,
+setStencilStoreAction:, their ...Options: forms and setProvokingVertexMode: as no-ops (the stores are already Store; GL's
+last-vertex flat shading stays Metal's first-vertex one: only flat-shaded colours can differ).
+Why: GL Probe (userland/glprobe) on the phone: no context (v5), then every framebuffer unsupported (v7), then offscreen draws
+right and Delta's game view black (run-v17).
+Not in it: GL programs. On the stack 624bab3 with these answers (GL Probe v8) clears reach the screen and a draw with a GLSL
+program does not: the renderer makes its functions from GL IR with the private newFunctionWithGLESIR:inputsDescription:
+functionType: (Apple's _MTLFunctionInternal over MTLLibraryDataWithGLIR), which the frontend's pipeline creation refuses as a
+foreign function.
+Switch: none. Risk: low for Metal clients (they call none of the added selectors; a store action still Unknown at the pass's
+end stored nothing before: the runtime settles it as DontCare, render.rs, and the bridge exports no late store call, so the
+runtime's own set_color_store_action is not reachable from here). Removable: yes (ONEIOS_METAL_SKIP=opengl-es-renderer-calls).
+Never compiled on this stack before this CI.
+
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index 0f00922..955435c 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -1670,6 +1670,10 @@ static std::atomic<uint64_t> gSurfacesByCommand;   // surface textures made comm
+ - (NSUInteger)allocatedSize {return nmb_texture_allocated_size(_handle);}
+ - (BOOL)isAliasable {return nmb_texture_is_aliasable(_handle);}
+ - (void)makeAliasable {if(!nmb_texture_make_aliasable(_handle))NBLOG(@"native-metal: texture makeAliasable: %@",lastError());}
++// OneiOS (OpenGL ES): AppleMetalGLRenderer reads -[MTLTexture swizzleKey], the four MTLTextureSwizzle bytes, red lowest (identity
++// 0x05040302); unanswered it is answerMissing's 0, every channel zero. The descriptor's packed form holds the same bytes under
++// its bit 32 (set by nmb_texture_describe for every texture and view).
++- (NSUInteger)swizzleKey {const uint64_t s=_descriptor.swizzle;return ((s>>32)&1)?(NSUInteger)(uint32_t)s:(NSUInteger)0x05040302u;}
+ - (MTLTextureSwizzleChannels)swizzle {
+  const uint64_t s=_descriptor.swizzle;
+  return MTLTextureSwizzleChannelsMake((MTLTextureSwizzle)(s&255),(MTLTextureSwizzle)((s>>8)&255),(MTLTextureSwizzle)((s>>16)&255),(MTLTextureSwizzle)((s>>24)&255));
+@@ -3471,6 +3475,15 @@ static uint64_t encodeCommandOf(id object) {
+ @property(nonatomic) uint64_t passKey;   // colour 0 format | load << 16 | surface << 18 | big << 19
+ @end
+ @implementation NBRenderEncoder
++// OneiOS (OpenGL ES): the store actions AppleMetalGLRenderer sets at a pass's end are already Store (the pass's attachment code);
++// setProvokingVertexMode: is GL's last-vertex flat shading (Metal's is the first): only flat-shaded colours can differ.
++- (void)setColorStoreAction:(MTLStoreAction)action atIndex:(NSUInteger)index {(void)action;(void)index;}
++- (void)setDepthStoreAction:(MTLStoreAction)action {(void)action;}
++- (void)setStencilStoreAction:(MTLStoreAction)action {(void)action;}
++- (void)setColorStoreActionOptions:(MTLStoreActionOptions)options atIndex:(NSUInteger)index {(void)options;(void)index;}
++- (void)setDepthStoreActionOptions:(MTLStoreActionOptions)options {(void)options;}
++- (void)setStencilStoreActionOptions:(MTLStoreActionOptions)options {(void)options;}
++- (void)setProvokingVertexMode:(NSUInteger)mode {(void)mode;}
+ - (void)noteDrawArea {
+  if(!_targetW)return;
+  if(_drawn[2]<=_drawn[0] || _drawn[3]<=_drawn[1]){memcpy(_drawn,_scissor,sizeof _drawn);return;}
+@@ -4371,15 +4384,21 @@ static void noteSampleBuffers(id attachments,const char *what) {
+   NBTexture *texture=(NBTexture *)a.texture;if(texture.surface){[_surfaces addObject:texture];[_writtenSurfaces addObject:texture];}
+   [self own:texture];
+   const size_t copiesBefore=resolveCopies.size();
+-  out.texture=texture.handle;out.level=a.level;out.slice=a.slice;out.depth_plane=a.depthPlane;out.load=a.loadAction;out.store=a.storeAction;
++  out.texture=texture.handle;out.level=a.level;out.slice=a.slice;out.depth_plane=a.depthPlane;out.load=a.loadAction;
++  // OneiOS (OpenGL ES): AppleMetalGLRenderer begins its passes with MTLStoreActionUnknown and decides at the pass's end
++  // (setColorStoreAction:atIndex: ...). Unknown is Store here (StoreAndMultisampleResolve with a resolve texture): always right,
++  // at worst a store a later "don't care" would have spared; the deferred calls are no-ops (NBRenderEncoder).
++  const MTLStoreAction store=a.storeAction!=MTLStoreActionUnknown?a.storeAction:
++      (a.resolveTexture?MTLStoreActionStoreAndMultisampleResolve:MTLStoreActionStore);
++  out.store=store;
+   if(a.resolveTexture) {
+    if(![(id)a.resolveTexture isKindOfClass:[NBTexture class]])return false;
+    NBTexture *resolve=(NBTexture *)a.resolveTexture;
+    [self own:resolve];if(resolve.surface){[_surfaces addObject:resolve];[_writtenSurfaces addObject:resolve];}
+-   const bool resolves=a.storeAction==MTLStoreActionMultisampleResolve || a.storeAction==MTLStoreActionStoreAndMultisampleResolve;
++   const bool resolves=store==MTLStoreActionMultisampleResolve || store==MTLStoreActionStoreAndMultisampleResolve;
+    if(singleSample()) {
+     if(resolves) {
+-     if(a.loadAction!=MTLLoadActionLoad && a.storeAction==MTLStoreActionMultisampleResolve) {
++     if(a.loadAction!=MTLLoadActionLoad && store==MTLStoreActionMultisampleResolve) {
+       // The source is discarded, so draw into the final attachment directly.
+       out.texture=resolve.handle;out.level=a.resolveLevel;out.slice=a.resolveSlice;out.depth_plane=a.resolveDepthPlane;
+      } else {
+@@ -5640,6 +5659,13 @@ static void fillBaseLimits(id device);
+  if(!layout)NBLOG(@"native-metal: newTextureLayoutWithDescriptor:isHeapOrBufferBacked: has no layout for format %lu (Apple's is not known)",(unsigned long)d.pixelFormat);
+  return layout;
+ }
++// OneiOS (OpenGL ES): AppleMetalGLRenderer's GLDContextRec::initWithShareGroup makes its queue with newCommandQueueWithDescriptor:
++// (isOpenGLQueue YES, maxCommandBufferCount 8) and fails the context on nil (gliCreateContextWithShared 10016, EAGLContext nil);
++// its GLDFramebufferRec::updateState sums the colour attachments' bits per pixel and refuses them above maxFramebufferStorageBits
++// (the inherited _MTLDevice one is 0: every framebuffer GL_FRAMEBUFFER_UNSUPPORTED). 1024 = eight RGBA32 attachments: this GPU has
++// no tile memory budget of its own.
++- (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(MTLCommandQueueDescriptor *)d {(void)d;return [(id<MTLDevice>)self newCommandQueue];}
++- (NSUInteger)maxFramebufferStorageBits {return 1024;}
+ - (id<MTLCommandQueue>)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)count {
+  NmbQueue *handle=nmb_queue_new_with_max_command_buffer_count(gDevice,count);
+  if(!handle){NBLOG(@"native-metal: command queue refused: %@",lastError());return nil;}
