@@ -47,4 +47,21 @@ if [ -x "$tool" ]; then
 else
   echo "skipped: patch series and profile, build record (no $tool: cargo build --release --manifest-path tools/oneios-tool/Cargo.toml)"
 fi
+# The codec archive's picture helpers (kernel/patches/oneios-hosted/codec/OneiOSCodecPicture.h, which the staged
+# DroidVMVTHost.cpp includes since the encoder's edits, staged/codec.rs, 2026-12-04): the NV12 copy of a tile and the HEVC
+# SPS's conformance-window crop, built for the host with the sanitizers (without them where the compiler has no sanitizer
+# runtime); warnings are errors with clang, the kernel's compiler; then real encoders' streams cropped and decoded by ffmpeg
+# (tests/crop.sh: skipped without it). From upstream OneiOS (its kernel/tests/host.sh).
+if command -v "${CC:-cc}" > /dev/null; then
+  t=$(mktemp -d)
+  werror=; "${CC:-cc}" --version 2>/dev/null | grep -q clang && werror=-Werror
+  picture=(-std=c11 -O1 -g -Wall -Wextra $werror kernel/patches/oneios-hosted/codec/tests/test_picture.c -o "$t/test_picture")
+  "${CC:-cc}" -fsanitize=address,undefined "${picture[@]}" 2> /dev/null || "${CC:-cc}" "${picture[@]}" || fail "codec picture: build"
+  "$t/test_picture" || fail "codec picture"
+  sh kernel/patches/oneios-hosted/codec/tests/crop.sh "$t/test_picture" "$t" || fail "codec picture: crop.sh"
+  rm -rf "$t"
+  ok "codec picture helpers: the tile copy and the SPS crop"
+else
+  echo "skipped: codec picture helpers (no ${CC:-cc})"
+fi
 echo "all $pass tests passed"

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
-// The video decoder of the native kernel: oneios_codec_start, called once by oneios_drivers_start
+// The video decoder and encoder of the native kernel: oneios_codec_start, called once by oneios_drivers_start
 // (drivers/bridge/OneiOSBridge.c; a weak default there for a kernel without this archive). It brings up UniXNU-droidvm's
 // virtio-media transport (DroidVMVirtioMedia.c, staged with the PCI transport: crosvm's `--virtio-media kind=decoder`
 // card on its ECAM bus, /arm-io/virtio-media-0 "oneios,virtio-media-pci" with media-host-pool, xnuloader-crosvm --media)
@@ -52,6 +52,9 @@ extern volatile uint32_t oneios_decode_us_count, oneios_decode_us_max;
 extern volatile uint32_t oneios_decode_lost, oneios_decode_resumed, oneios_decode_resized, oneios_decode_short, oneios_decode_cut,
     oneios_decode_unfit;
 extern volatile uint64_t oneios_media_late_taken, oneios_media_late_refused;
+// The staged DroidVMVTHost.cpp (staged/codec.rs, upstream's encoder edits 1-5, 2026-12-04 here): the pictures copied for the
+// encoder (frames and tiles): 8-bit, 10-bit as P010, 10-bit as 8-bit (a device that refuses P010: crosvm's encoder).
+extern volatile uint32_t oneios_codec_pictures[3];
 // DroidVMVTParavirt.cpp's record of a message from a process (its struct droidvm_vtpv_record at the pin f9121cd, 136
 // bytes; the ring keeps the newest 32, indexed by seq).
 struct oneios_codec_record {
@@ -128,6 +131,10 @@ static void oneios_codec_report(void *arg, wait_result_t result) {
                    "CAPTURE sets cut short %u, access units cut %u, refused for the pool %u; commands answered late %llu, "
                    "not sent %llu\n", oneios_decode_lost, oneios_decode_resumed, oneios_decode_resized, oneios_decode_short,
                    oneios_decode_cut, oneios_decode_unfit, oneios_media_late_taken, oneios_media_late_refused);
+        // The encoder's pictures (screen recording, VTCompressionSession, CMPhoto's HEIC tiles), once there are any.
+        if (oneios_codec_pictures[0] | oneios_codec_pictures[1] | oneios_codec_pictures[2])
+            printf("ONEIOS CODEC: encoder pictures copied: %u 8-bit, %u 10-bit as P010, %u 10-bit as 8-bit\n", oneios_codec_pictures[0],
+                   oneios_codec_pictures[1], oneios_codec_pictures[2]);
         // The messages since the last report, the newest 32 at most: who sent what (decs: the decoder list; +dec, dsta, dfrm,
         // dfin, dinv, -dec: a decoder session; dcap, dcan: its capabilities and a new format).
         const uint32_t messages = droidvm_vtpv_messages;

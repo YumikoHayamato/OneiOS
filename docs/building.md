@@ -251,7 +251,14 @@ The video decoder on the phone (take18b, not yet run there): an Image made with 
 ... --media` (crosvm's media_host pool, 192 MiB by default, `--media-mib N`; the boot arguments get `oneios-codec=1
 droidvm-vt-paravirt=1`), booted with `oneios-tool phone vm-boot --image IMG --video-decoder [--video-decoder-uid UID]`
 (crosvm's `--virtio-media kind=decoder,uid=UID`). Without `--video-decoder` vm-boot gives crosvm the pool alone and iOS
-decodes in software, as before; an Image without `--media` is as before.
+decodes in software, as before; an Image without `--media` is as before. The encoder (2026-12-04, not run either):
+`xnuloader-crosvm ... --media --media-encoder` (a second node, `/arm-io/virtio-media-1`, the same pool) and `vm-boot
+--video-decoder --video-encoder` (crosvm's `--virtio-media kind=encoder`). `scripts/images-consolidated.sh` makes such Images
+apart from the default ones: `MEDIA=1` (PREFIX-media-RAM.img), `MEDIA=1 MEDIA_ENCODER=1` (PREFIX-mediaenc-RAM.img), and
+`REC_HEVC=1` with them (ReplayKit's HEVC recording no longer off); `VM_SCREEN=1080x2340` or `1440x3120` (with `VM_SCALE`)
+makes Images of another screen size (PREFIX-WxH-RAM.img; the script's header says what changes). boot-next.sh takes them
+with `ONEIOS_VIDEO_DECODER=1`, `ONEIOS_VIDEO_ENCODER=1`, and `ONEIOS_BASELINE_WAIVE` for the baseline items they leave
+(`image.args.base` for a scale of 3, `image.args.oneios-feature-off` for REC_HEVC).
 
 ## 4. The runtime (xnuhost, helpers, phone tools)
 

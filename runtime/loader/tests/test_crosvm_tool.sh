@@ -100,6 +100,16 @@ check 'the decoder: the arena moves below the pool' grep -q '^      drm-host-poo
 check 'the decoder: the codec arguments' grep -q 'oneios-codec=1 droidvm-vt-paravirt=1$' "$T/gm.txt"
 check 'the decoder: --media-mib sizes the pool' sh -c 'sed -n "/^    virtio-media-0 {\$/,/^    }\$/p" "$1" | grep -q "media-host-pool = <0xbc000000 0x4000000>"' sh "$T/m64.tree"
 check 'the decoder: the layout names the pool' grep -q "video decoder: crosvm's media_host pool 64 MiB at PA 0xbc000000 (the RAM's last 64 MiB)" "$T/m64.txt"
+# the video encoder (2026-12-04, xnuloader-crosvm --media --media-encoder): a second node, virtio-media-1, the next function of
+# bus 0 with the same pool; "media-encoder" in OUT.disks; refused without --media; one node only without the option
+check 'an Image with --media --media-encoder' sh -c '"$1/xnuloader-crosvm" "$2/kernel.macho" "$2/me.img" --ram-mib 1024 --shared-ram --gpu --media --media-encoder > "$2/me.txt" 2>&1' sh "$B" "$T"
+tree "$T/me.img.adt" > "$T/me.tree"
+check 'the encoder: virtio-media-1 is bus 0 of the ECAM' sh -c 'sed -n "/^    virtio-media-1 {\$/,/^    }\$/p" "$1" | grep -q "compatible = \"oneios,virtio-media-pci\""' sh "$T/me.tree"
+check 'the encoder: the same pool as the decoder' sh -c 'sed -n "/^    virtio-media-1 {\$/,/^    }\$/p" "$1" | grep -q "media-host-pool = <0xb4000000 0xc000000>"' sh "$T/me.tree"
+check 'the encoder: the decoder node stays virtio-media-0' sh -c 'sed -n "/^    virtio-media-0 {\$/,/^    }\$/p" "$1" | grep -q "media-host-pool = <0xb4000000 0xc000000>"' sh "$T/me.tree"
+check 'the encoder: the layout says so (the disks list, written with --image, has media-encoder)' grep -q 'the video encoder: /arm-io/virtio-media-1' "$T/me.txt"
+check 'the encoder: no second node without the option' sh -c '! grep -q virtio-media-1 "$1"' sh "$T/gm.tree"
+check 'the encoder without --media is refused' sh -c '! "$1/xnuloader-crosvm" "$2/kernel.macho" "$2/e.img" --ram-mib 1024 --shared-ram --media-encoder > "$2/e.txt" 2>&1 && grep -q "media-encoder needs --media" "$2/e.txt" && [ ! -e "$2/e.img" ]' sh "$B" "$T"
 # the bench: the same node on virt's ECAM bus 0 (no device behind it) and the same arguments; none without the option
 mkdir "$T/qm"
 check 'the bench with --media' sh -c '"$1/xnuloader-qemu" "$2/kernel.macho" "$2/qm" --media > "$2/qm.txt" 2>&1' sh "$B" "$T"

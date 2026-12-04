@@ -567,7 +567,7 @@ xl_adt_node *xl_machine_tree(const xl_machine *m, const char **error)
   // launchd loads wifid only where the tree has a node named wlan; no driver matches it.
   xl_adt_set_str(xl_adt_add(io, "wlan"), "device_type", "wlan");
 
-  unsigned blocks = 0, inputs = 0;
+  unsigned blocks = 0, inputs = 0, media_nodes = 0;
   bool gpu_line = false; bool snd_line = false;
   for (unsigned i = 0; i < m->ndev; i++) {
     const xl_device *d = &m->dev[i];
@@ -605,9 +605,11 @@ xl_adt_node *xl_machine_tree(const xl_machine *m, const char **error)
     case XL_DEV_BRIDGE:     snprintf(name, sizeof name, "bridge"); compat = "oneios,bridge"; break;
     case XL_DEV_CAMERA:     snprintf(name, sizeof name, "camera"); compat = "oneios,camera"; break;
     case XL_DEV_MEDIA:
-      // on PCI: bus 0 of crosvm's ECAM, where the kernel takes the first virtio-pci media function (DroidVMVirtioMedia.c,
-      // staged/codec_transport.rs MEDIA_TRANSPORT_PCI): crosvm's --virtio-media decoder, which crosvm places itself
-      snprintf(name, sizeof name, "virtio-media-0");
+      // on PCI: bus 0 of crosvm's ECAM, where the kernel takes the next virtio-pci media function for each node, in the
+      // nodes' order (DroidVMVirtioMedia.c, staged/codec_transport.rs MEDIA_TRANSPORT_PCI): crosvm's --virtio-media decoder
+      // (and encoder, xnuloader-crosvm --media-encoder), which crosvm places itself; the K-th media device is
+      // virtio-media-K (the kernel tells them apart by the card's name, not by the node)
+      snprintf(name, sizeof name, "virtio-media-%u", media_nodes++);
       compat = d->pci ? "oneios,virtio-media-pci" : "droidvm,virtio-media";
       break;
     default: FAIL("unknown device kind");

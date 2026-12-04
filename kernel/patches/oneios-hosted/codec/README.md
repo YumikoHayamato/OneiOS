@@ -1,4 +1,22 @@
-# codec/: the video decoder of the native kernel (take18b, 2026-11-26; first written for the hosted encoder, 2026-11-15)
+# codec/: the video decoder and encoder of the native kernel (take18b, 2026-11-26; first written for the hosted encoder, 2026-11-15)
+
+**2026-12-04 (agent/biground): the encoder.** Upstream OneiOS's encoder edits 1 to 5 (`staged/codec.rs`: the hvcC's profile,
+tier and level without the stream's emulation prevention bytes; iOS 27's tile sessions, `ests`/`epti`/`etil`/`ecti`, which
+CMPhoto writes every HEIC through: without them chronod retried about three sessions a second and encoded nothing; an HEVC
+session below the phone's smallest coded size coded larger and cropped back in its SPS; `jcap` answered; 10-bit pictures as
+P010, or as 8-bit for a device that refuses P010) are applied before this tree's decoder edits, as upstream applies them
+(`build_oneios_codec.rs staged_text`; the golden test `the_codec_edits_fit_the_pinned_sources` passes on the pinned
+DroidVMVTHost.cpp with all three lists). `OneiOSCodecPicture.h` (upstream's, the tile copy and the SPS crop) is compiled into
+the host with `-I` this folder and tested on the PC (`kernel/tests/host.sh`: `tests/test_picture.c` with the sanitizers,
+`tests/crop.sh` with ffmpeg). The route on the phone: `xnuloader-crosvm --media --media-encoder` (a second node,
+`/arm-io/virtio-media-1`, the next 1af4:1070 function, the same pool) and `oneios-tool phone vm-boot --video-decoder
+--video-encoder` (crosvm `--virtio-media kind=encoder,uid=UID`, crosvm 0f2db62's MediaCodec encoder backend in the helper,
+card "droidvm encoder": the host's `encoderDevice()` finds it by that word and lists H.264 and HEVC encoders). Off by default
+(an Image without `--media-encoder` has one node, as before). `ONEIOS CODEC: encoder pictures copied: N 8-bit, ...` says
+what was encoded. **Not run anywhere**: neither crosvm's encoder nor the tile path has met this host on a device (QEMU has no
+virtio-media device). The first session must show crosvm.log's encoder helper and a codec created (`c2.qti.avc.encoder` or
+`.hevc.encoder`) at the first recording, `encs` answered with two encoders in the session lines, `ONEIOS CODEC: encoder
+pictures copied` growing while recording, and no chronod loop of `+enc ests einv -enc`.
 
 The whole path and its route: `docs/hardware.md`, section 7g. The hosted encoder's host side (xnuhost's virtio-media
 device and the MediaCodec helper) is `runtime/bridges/encoder`; the hosted kernel of this tree does not build this archive.

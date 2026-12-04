@@ -38,6 +38,7 @@
 //! is read.
 
 use crate::gen::{self, fail, Compile, Ctx};
+use crate::staged::codec::CODEC_HOST;
 use crate::staged::codec_decode::{CODEC_CROSVM, CODEC_DECODER};
 use crate::staged::codec_transport::MEDIA_TRANSPORT_PCI;
 use anyhow::Result;
@@ -52,12 +53,14 @@ pub const REQUIRED: [&str; 4] = ["_oneios_codec_start", "_droidvm_media_start", 
 pub const SESSION: [&str; 6] = ["_droidvm_vthost_available", "_droidvm_vthost_message", "_droidvm_media_ioctl", "_droidvm_media_mmap",
                                 "_droidvm_media_pool_size", "_oneios_decode_frames"];
 
-/// DroidVMVTHost.cpp with the decoder's edits (staged/codec_decode.rs: upstream's edit 6, then crosvm's).
+/// DroidVMVTHost.cpp with the encoder's edits (staged/codec.rs: upstream's edits 1 to 5, 2026-12-04 here: the hvcC's levels,
+/// iOS 27's tile sessions, a small HEVC session, jcap, 10-bit pictures) and the decoder's (staged/codec_decode.rs: upstream's
+/// edit 6, then crosvm's), in that order, as upstream applies them.
 pub fn staged_text(text: String) -> Result<String> {
     let gone = |anchor: &str| {
         format!("build-oneios-codec: DroidVMVTHost.cpp no longer has exactly one `{}`", gen::first(anchor.trim(), 90))
     };
-    gen::replace_once(gen::replace_once(text, CODEC_DECODER, gone)?, CODEC_CROSVM, gone)
+    gen::replace_once(gen::replace_once(gen::replace_once(text, CODEC_HOST, gone)?, CODEC_DECODER, gone)?, CODEC_CROSVM, gone)
 }
 
 /// DroidVMVirtioMedia.c with the native kernel's PCI transport (staged/codec_transport.rs MEDIA_TRANSPORT_PCI: compiled only
@@ -101,7 +104,9 @@ pub fn main() -> Result<()> {
     let transport_object = compile.object(&mach, &staged_media, &out.join("DroidVMVirtioMedia.o"), &include(&["-DDROIDVM_DEVICE_DYNAMIC=1"]))?;
     let start_object = compile.object(&mach, &start, &out.join("OneiOSCodec.o"), &include(&[]))?;
     let staged_host = stage(&host, &out, staged_text)?;
-    let host_object = compile.object(&iokit, &staged_host, &out.join("DroidVMVTHost.o"), &include(&[]))?;
+    // the encoder's edits include OneiOSCodecPicture.h (this folder: the tile copy and the SPS crop, kernel/tests/host.sh)
+    let here_include = format!("-I{}", gen::s(&here));
+    let host_object = compile.object(&iokit, &staged_host, &out.join("DroidVMVTHost.o"), &include(&[here_include.as_str()]))?;
     let paravirt_object = compile.object(&iokit, &paravirt, &out.join("DroidVMVTParavirt.o"), &include(&[]))?;
     let late = paravirt_object.with_extension("late.o");
     gen::late_object(&gen::which("llvm-objcopy", "objcopy"), &paravirt_object, &late, &["__DATA,__mod_init_func"],

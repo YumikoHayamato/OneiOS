@@ -7,7 +7,7 @@
 // device tree, boot_args) at its physical base, 32 MiB aligned with the kernel's own base as on the bench.
 //   xnuloader-crosvm KERNEL OUT [--cpus N] [--ram-mib N] [--timebase HZ] [--args TEXT] [--args-add TEXT] [--swiotlb MIB]
 //                    [--image DIR [--phone-image DIR] [--phone-data FILE]] [--shared-ram [--gpu | --gpu-scanout [--gpu-intid N]] [--audio [--audio-intid N,SLOT]] [--wifi]
-//                    [--media [--media-mib N]]] [--bridge]
+//                    [--media [--media-mib N] [--media-encoder]]] [--bridge]
 //                    [--jetsam-product NAME] [--identity-tree FILE [--identity-groups LIST [--memory-class N]]] [--soc-generation NAME|none]
 //                    [--display-corner-radius PT[,WORD2]]
 // --ram-mib is the VM's (crosvm --mem): the window ends below crosvm's FDT and its restricted DMA pool (--swiotlb, 8 MiB
@@ -111,6 +111,10 @@
 // --mem less them makes, in its order (drm2kgsl_host first, then media_host), so with --gpu the GPU's arena moves N MiB
 // down and the pool is the RAM's last N MiB; /arm-io/virtio-media-0 media-host-pool names it. The boot arguments get
 // oneios-codec=1 (the archive starts) and droidvm-vt-paravirt=1 (the service is published when the device is up).
+// --media-encoder (with --media): a second node, /arm-io/virtio-media-1, for crosvm's virtio-media encoder (vm-boot
+// --video-encoder: `--virtio-media kind=encoder`, the phone's MediaCodec encoders): the kernel's VideoToolbox host then
+// lists H.264 and HEVC encoders (ReplayKit's screen recording, VTCompressionSession, CMPhoto's HEIC tiles go to the phone).
+// Same pool (crosvm's media_host pool holds every media device's buffers); OUT.disks then also has "media-encoder".
 // OUT.disks then has "media N POOL-PA": vm-boot always gives crosvm the pool (the layout needs it) and the device only
 // with --video-decoder; without the device the kernel finds no function and iOS keeps its software decoders.
 // --bridge: the bridge channel (battery, haptics: drivers/bridge, drivers/battery, drivers/haptics) on crosvm's second
@@ -238,7 +242,7 @@ static uint8_t *slurp(const char *path, size_t *size)
 static void usage(void)
 {
   fprintf(stderr, "usage: xnuloader-crosvm KERNEL OUT [--cpus N] [--ram-mib N] [--timebase HZ] [--args TEXT] [--args-add TEXT] [--swiotlb MIB]\n"
-                  "                        [--image DIR [--phone-image DIR] [--phone-data FILE] [--display WxH [--scale 2|3] [--hz N]]] [--shared-ram [--gpu | --gpu-scanout [--gpu-intid N]] [--audio [--audio-intid N,SLOT]] [--wifi] [--media [--media-mib N]]] [--bridge]\n"
+                  "                        [--image DIR [--phone-image DIR] [--phone-data FILE] [--display WxH [--scale 2|3] [--hz N]]] [--shared-ram [--gpu | --gpu-scanout [--gpu-intid N]] [--audio [--audio-intid N,SLOT]] [--wifi] [--media [--media-mib N] [--media-encoder]]] [--bridge]\n"
                   "                        [--jetsam-product NAME] [--prime-list FILE] [--gpu-addon FILE] [--trust-inbox DIR]\n"
                   "                        [--identity-tree FILE [--identity-groups LIST [--memory-class N] [--identity-omit NAMES] [--display-gamut sRGB|P3]]] [--soc-generation NAME|none]\n"
                   "                        [--display-corner-radius PT[,WORD2]]\n"
@@ -316,7 +320,7 @@ int main(int argc, char **argv)
   bool memory_class_given = false;
   unsigned display_w = 0, display_h = 0, display_scale = 3, display_hz = 60;
   uint32_t timebase = 19200000;         // the S25's (vm-probe: CNTFRQ_EL0 in the VM)
-  bool shared_ram = false, gpu = false, gpu_scanout = false, audio = false, wifi = false, bridge = false, media = false;
+  bool shared_ram = false, gpu = false, gpu_scanout = false, audio = false, wifi = false, bridge = false, media = false, media_encoder = false;
   unsigned media_mib = MEDIA_HOST_MIB;
   const char *prime_list_path = NULL, *gpu_addon_path = NULL;
   const char *trust_inbox = NULL;   // OneiOS: a directory of appinst's per-app CDHash JSONs to trust (on-device install)
@@ -327,6 +331,7 @@ int main(int argc, char **argv)
     if (!strcmp(argv[i], "--audio")) { audio = true; continue; }
     if (!strcmp(argv[i], "--wifi")) { wifi = true; continue; }
     if (!strcmp(argv[i], "--media")) { media = true; continue; }
+    if (!strcmp(argv[i], "--media-encoder")) { media_encoder = true; continue; }
     if (!strcmp(argv[i], "--bridge")) { bridge = true; continue; }
     if (i + 1 >= argc) usage();
     if (!strcmp(argv[i], "--cpus")) cpus = (unsigned)strtoul(argv[++i], NULL, 0);
@@ -382,6 +387,7 @@ int main(int argc, char **argv)
   if (wifi && !shared_ram) { fprintf(stderr, "xnuloader-crosvm: --wifi needs --shared-ram\n"); return 2; }
   // the decoder's rings and commands are the guest's own pages, its buffers crosvm's pool: 16 to 1024 MiB, whole 2 MiB folios
   if (media && !shared_ram) { fprintf(stderr, "xnuloader-crosvm: --media needs --shared-ram\n"); return 2; }
+  if (media_encoder && !media) { fprintf(stderr, "xnuloader-crosvm: --media-encoder needs --media\n"); return 2; }
   if (media && (media_mib < 16 || media_mib > 1024 || (media_mib & 1))) { fprintf(stderr, "xnuloader-crosvm: --media-mib 16 to 1024, even\n"); return 2; }
   if (gpu_scanout && !display_w) { fprintf(stderr, "xnuloader-crosvm: --gpu-scanout needs --display\n"); return 2; }
   // an SPI of the GIC, for the GPU only (the other PCI functions poll), with --image: OUT.disks carries it to vm-boot's check
@@ -674,6 +680,11 @@ int main(int argc, char **argv)
     printf("xnuloader-crosvm: the video decoder: /arm-io/virtio-media-0, bus 0 of crosvm's ECAM, media-host-pool %u MiB at 0x%llx"
            " (vm-boot --video-decoder: --virtio-media kind=decoder, --pre-alloc media-host-mb=%u)\n", media_mib,
            (unsigned long long)media_host, media_mib);
+    if (media_encoder) {   // the encoder: the next node, the next 1af4:1070 function, the same pool
+      m.dev[m.ndev++] = (xl_device){ XL_DEV_MEDIA, PCI_CAM, ECAM_BUS0, true };
+      printf("xnuloader-crosvm: the video encoder: /arm-io/virtio-media-1, bus 0 of crosvm's ECAM, the same media-host-pool"
+             " (vm-boot --video-encoder: --virtio-media kind=encoder)\n");
+    }
   }
   const xh_imageset_file *os = image_dir ? xh_imageset_role(&set, "os") : NULL;
   if (os && *os->volume_uuid) m.root_volume_uuid = os->volume_uuid;
@@ -807,6 +818,7 @@ int main(int argc, char **argv)
     if (audio_intid) fprintf(d, "audio-intid %u %u\n", audio_intid, audio_slot);
     if (wifi) fprintf(d, "wifi\n");
     if (media) fprintf(d, "media %u 0x%llx\n", media_mib, (unsigned long long)media_host);
+    if (media_encoder) fprintf(d, "media-encoder\n");
     if (bridge) fprintf(d, "bridge\n");
     for (unsigned i = 0; i < ndisk; i++) {
       char file[1200];

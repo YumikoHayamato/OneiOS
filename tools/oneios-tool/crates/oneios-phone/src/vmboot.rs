@@ -151,6 +151,9 @@ pub struct Disks {
     /// buffers are crosvm's media_host pool of MIB MiB at POOL-PA (`--pre-alloc media-host-mb=MIB`: always given, the
     /// layout needs it; the device only with vm-boot --video-decoder)
     pub media: Option<Media>,
+    /// `media-encoder` (xnuloader-crosvm --media-encoder, 2026-12-04): the kernel's second media node, for crosvm's
+    /// virtio-media encoder (the device only with vm-boot --video-encoder)
+    pub media_encoder: bool,
 }
 
 /// The video decoder's pool (crosvm's media_host): its size in MiB and where the Image expects it.
@@ -187,7 +190,7 @@ fn plain(text: &str) -> bool {
 pub fn parse_disks(text: &str) -> Result<Disks> {
     let (mut swiotlb, mut pool, mut store, mut fb, mut input, mut gpu, mut scanout) = (None, None, None, None, false, None, None);
     let (mut audio, mut wifi, mut gpu_intid, mut audio_intid) = (false, false, None, None);
-    let (mut bridge, mut media) = (false, None);
+    let (mut bridge, mut media, mut media_encoder) = (false, None, false);
     let mut blocks = Vec::new();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -257,11 +260,15 @@ pub fn parse_disks(text: &str) -> Result<Disks> {
                 }
                 media = Some(Media { mib, host });
             }
-            _ => bail!("a line of the disks list that is not one of swiotlb-mib, pool, store, block, fb, input, gpu, gpu-intid, scanout, audio, wifi, media, bridge: {line:?}"),
+            ["media-encoder"] => media_encoder = true,
+            _ => bail!("a line of the disks list that is not one of swiotlb-mib, pool, store, block, fb, input, gpu, gpu-intid, scanout, audio, wifi, media, media-encoder, bridge: {line:?}"),
         }
     }
     let (store, store_gib) = store.context("no store line")?;
-    let d = Disks { swiotlb: swiotlb.context("no swiotlb-mib line")?, pool: pool.context("no pool line")?, store, store_gib, blocks, fb, input, gpu, scanout, gpu_intid, audio, audio_intid, wifi, bridge, bridge_haptics: true, media };
+    let d = Disks { swiotlb: swiotlb.context("no swiotlb-mib line")?, pool: pool.context("no pool line")?, store, store_gib, blocks, fb, input, gpu, scanout, gpu_intid, audio, audio_intid, wifi, bridge, bridge_haptics: true, media, media_encoder };
+    if d.media_encoder && d.media.is_none() {
+        bail!("a media-encoder line without the media pool's: xnuloader-crosvm gives --media-encoder with --media");
+    }
     if d.scanout.is_some() && (d.gpu.is_none() || d.fb.is_none()) {
         bail!("a scanout without the GPU or the screen: xnuloader-crosvm gives it with --gpu-scanout and --display");
     }
@@ -645,6 +652,9 @@ pub struct Tuning {
     /// With the video decoder's pool (xnuloader-crosvm --media): crosvm's virtio-media decoder, its MediaCodec helper under
     /// this uid (vm-boot --video-decoder, --video-decoder-uid), or None: the pool alone, no device (iOS decodes in software)
     pub video_decoder: Option<u32>,
+    /// With the encoder's node (xnuloader-crosvm --media-encoder): crosvm's virtio-media encoder, its helper under this uid
+    /// (vm-boot --video-encoder), or None: no encoder device (iOS encodes in software)
+    pub video_encoder: Option<u32>,
     /// take19, with the takeover's screen and the touch boost: the panel's rate free from this many Hz up to its top, and held
     /// at the top while a touch is recent (OneiOSDisplay --rate-min, --rate-hold-file $D/boost.state); 0: held at the top
     pub panel_rate_min: u32,
@@ -654,7 +664,7 @@ impl Tuning {
     pub const DEFAULT: Tuning =
         Tuning { gpu_floor_mhz: GPU_FLOOR_MHZ, cpu_floor_percent: CPU_FLOOR_PERCENT, gpu_idle_ms: 0, touch_boost: false, touch_time: false, vsync: None, takeover: false, gpu_cap_lift: false, max_volume: true, pin_first: 0, thermal_log: false,
                  perf: crate::vmperf::Perf { log: false, unpin: false }, audio_uid: None, mic_capture: false, crosvm_env: String::new(),
-                 takeover_reclaim: true, takeover_swappiness: None, takeover_wake: true, video_decoder: None, panel_rate_min: 0 };
+                 takeover_reclaim: true, takeover_swappiness: None, takeover_wake: true, video_decoder: None, video_encoder: None, panel_rate_min: 0 };
 }
 
 /// ui.sh for a takeover: hugepool's cycle helpers (hugepool::ui_functions: the stop loop, the watchdog feeder, the failsafe,
@@ -1097,6 +1107,11 @@ pub fn boot_script_with(l: &Label, seconds: u32, thp: bool, sha: &str, disks: Op
             if let Some(uid) = t.video_decoder {
                 blocks += &format!(" \\\n  --virtio-media kind=decoder,uid={uid}");
             }
+            // the encoder (the Image's second media node takes crosvm's next 1af4:1070 function; the kernel tells the two
+            // by the card's name, "droidvm encoder"): crosvm's virtio-media encoder, MediaCodec's encoders in a helper
+            if let (true, Some(uid)) = (d.media_encoder, t.video_encoder) {
+                blocks += &format!(" \\\n  --virtio-media kind=encoder,uid={uid}");
+            }
         }
         for (size, value) in &d.blocks {
             blocks += &format!(" \\\n  --block {value}");
@@ -1477,6 +1492,8 @@ pub struct Options {
     pub mic_capture: bool,
     /// crosvm's virtio-media decoder for an Image with its pool, its helper under this uid (Tuning::video_decoder)
     pub video_decoder: Option<u32>,
+    /// crosvm's virtio-media encoder for an Image with the encoder's node (Tuning::video_encoder)
+    pub video_encoder: Option<u32>,
     /// wifictl for the phone (runtime/bridges: make), pushed for an Image with the Wi-Fi in a takeover
     pub wifictl: String,
     /// bridgectl for the phone (runtime/bridges: make), pushed for an Image with the bridge channel (xnuloader-crosvm --bridge)
@@ -1502,6 +1519,9 @@ pub struct Options {
     pub panel_rate_min: u32,
     /// take23: the new boot order, hostmem.txt and the clocks' orchestrator (take23.rs)
     pub take23: crate::take23::Opts,
+    /// The host-side switches of 2026-12-03: the sound card's options, the haptics on the HAL, the decoder's back end,
+    /// words for crosvm (hostsw.rs)
+    pub host: crate::hostsw::Opts,
 }
 
 /// The power floors of take18's renderer (virglrenderer 2529a9f) that crosvm keeps (--gpu-host-floors). The renderer has
@@ -1652,6 +1672,17 @@ pub fn vm_boot(adb: &Adb, image: &str, out: &str, o: &Options) -> Result<()> {
     };
     if let Some(d) = disks.as_mut() {
         d.bridge_haptics = o.haptics;
+    }
+    // the host-side switches (hostsw.rs), checked against the Image's list before anything goes to the phone
+    let host_session = crate::hostsw::Session {
+        crosvm_named: crate::droidvm::virgl_choice(&o.crosvm).is_some(),
+        audio: disks.as_ref().is_some_and(|d| d.audio),
+        haptics: disks.as_ref().is_some_and(|d| d.bridge) && o.haptics,
+        decoder: o.video_decoder.is_some() && disks.as_ref().is_some_and(|d| d.media.is_some()),
+    };
+    crate::hostsw::check(&o.host, &host_session)?;
+    for line in crate::hostsw::lines(&o.host) {
+        println!("{line}");
     }
     if disks.as_ref().is_some_and(|d| d.bridge) && !Path::new(&o.bridgectl).is_file() {
         bail!("the Image has the bridge channel and {} is not there: runtime/build.sh (or make -C runtime/bridges build/android/bridgectl), or name it with --bridgectl", o.bridgectl);
@@ -1857,6 +1888,15 @@ pub fn vm_boot(adb: &Adb, image: &str, out: &str, o: &Options) -> Result<()> {
         ),
         (None, None) => {}
     }
+    match (disks.as_ref().is_some_and(|d| d.media_encoder), o.video_encoder) {
+        (false, Some(_)) => bail!("--video-encoder needs an Image with the encoder's node (xnuloader-crosvm --shared-ram --media --media-encoder)"),
+        (true, Some(uid)) => println!(
+            "vm-boot: the video encoder: crosvm's virtio-media encoder (MediaCodec's encoders in a helper under uid {uid}), in the same \
+             pool: iOS's VideoToolbox encodes H.264 and HEVC on the phone's hardware (screen recording, HEIC)"
+        ),
+        (true, None) => println!("vm-boot: the Image has the video encoder's node; no device without --video-encoder: iOS encodes in software, as before"),
+        (false, None) => {}
+    }
     fs::create_dir_all(out).with_context(|| format!("cannot make {out}"))?;
     let script = Path::new(out).join("boot.sh");
     if o.pin && o.pin_first + l.cpus > 8 {
@@ -1867,7 +1907,7 @@ pub fn vm_boot(adb: &Adb, image: &str, out: &str, o: &Options) -> Result<()> {
     }
     check_boost(&l, o, disks.as_ref())?;
     let mut text = boot_script_with(&l, o.seconds, o.thp, &sha, disks.as_ref(), o.swipe_test, o.pin, &Tuning { gpu_floor_mhz: o.gpu_floor_mhz, cpu_floor_percent: o.cpu_floor_percent, gpu_idle_ms: o.gpu_idle_ms, touch_boost: o.touch_boost, touch_time: o.touch_time, vsync: o.vsync, takeover: o.takeover, gpu_cap_lift: o.gpu_cap_lift, max_volume: o.max_volume, pin_first: o.pin_first, thermal_log: o.thermal_log, perf: o.perf, audio_uid: o.audio_uid, mic_capture: o.mic_capture, crosvm_env: crosvm_env.clone(),
-        takeover_reclaim: o.takeover_reclaim, takeover_swappiness: o.takeover_swappiness, takeover_wake: o.takeover_wake, video_decoder: o.video_decoder,
+        takeover_reclaim: o.takeover_reclaim, takeover_swappiness: o.takeover_swappiness, takeover_wake: o.takeover_wake, video_decoder: o.video_decoder, video_encoder: o.video_encoder,
         panel_rate_min: o.panel_rate_min });
     // take23: the choice of the Image after One UI's stop, Android's memory log and the clocks' orchestrator (take23.rs),
     // each at a line of the script that must be there
@@ -1900,6 +1940,8 @@ pub fn vm_boot(adb: &Adb, image: &str, out: &str, o: &Options) -> Result<()> {
             text = text.replace(trap, "trap '[ -z \"$orchp\" ] || kill $orchp 2>/dev/null; rm -f /data/local/tmp/drm2kgsl-vcpu-uclamp; thp_restore; gpu_restore; cpu_restore; caps_restore;");
         }
     }
+    // the host-side switches and the audio route's lines (hostsw.rs), last: they find the lines take23's left
+    let text = crate::hostsw::apply(&text, &o.host, &host_session)?;
     fs::write(&script, text)?;
     adb.push(script.to_str().context("path")?, &format!("{DIR}/boot.sh"))?;
     // take23: the choice of the Image runs between One UI's stop and crosvm's start; the failsafe and this tool's own wait
@@ -2268,6 +2310,17 @@ mod tests {
         assert!(on.contains(" \\\n  --virtio-media kind=decoder,uid=2000 \\\n"));
         assert_eq!(on.matches("--pre-alloc").count(), 1);
         // without the GPU the pool has a --pre-alloc of its own
+        // 2026-12-04: the encoder's node (xnuloader-crosvm --media-encoder): crosvm's virtio-media encoder after the decoder,
+        // under the same uid, only with --video-encoder; refused without the pool's line
+        let e = parse_disks(&format!("{SCREEN}input touch\ngpu 00:0c.0 8 0x153800000\nscanout 720 1560 120\nmedia 192 0x154000000\nmedia-encoder\n")).unwrap();
+        assert!(e.media_encoder && !d.media_encoder);
+        let both = boot_script_with(&l, 3600, true, "ab12", Some(&e), false, true, &Tuning { video_decoder: Some(2000), video_encoder: Some(2000), ..Tuning::DEFAULT });
+        assert!(both.contains(" \\\n  --virtio-media kind=decoder,uid=2000 \\\n  --virtio-media kind=encoder,uid=2000 \\\n"));
+        let no_enc = boot_script_with(&l, 3600, true, "ab12", Some(&e), false, true, &Tuning { video_decoder: Some(2000), ..Tuning::DEFAULT });
+        assert!(!no_enc.contains("kind=encoder"), "no encoder device without --video-encoder");
+        let not_this = boot_script_with(&l, 3600, true, "ab12", Some(&d), false, true, &Tuning { video_encoder: Some(2000), ..Tuning::DEFAULT });
+        assert!(!not_this.contains("kind=encoder"), "no encoder device for an Image without the node");
+        assert!(parse_disks(&format!("{SCREEN}media-encoder\n")).unwrap_err().to_string().contains("media-encoder line without"));
         let alone = parse_disks(&format!("{SCREEN}media 64 0x15c000000\n")).unwrap();
         let s = boot_script_with(&Label { gpu: false, ..l }, 3600, true, "ab12", Some(&alone), false, true, &Tuning { video_decoder: Some(10123), ..Tuning::DEFAULT });
         assert!(s.contains(" \\\n  --pre-alloc media-host-mb=64 \\\n  --virtio-media kind=decoder,uid=10123 \\\n"));
@@ -2647,9 +2700,9 @@ mod tests {
         assert!(at("caps_restore() {\n") < at("echo \"$gk_old\" > $GK") && at("echo \"$gk_old\" > $GK") < at("[ -n \"$caps\" ] || return 0"));
         let o = Options { seconds: 900, thp: true, bridge: String::new(), swipe_test: false, pin: false, droidvm: String::new(), gpu_floor_mhz: 0, cpu_floor_percent: 0, gpu_idle_ms: 0,
                           touch_boost: false, touch_time: false, vsync: None, pacectl: String::new(), perf: crate::vmperf::Perf { log: false, unpin: false },
-                          takeover: false, gpu_cap_lift: true, max_volume: true, pin_first: 0, thermal_log: false, audio_uid: None, mic_capture: false, video_decoder: None, wifictl: String::new(),
+                          takeover: false, gpu_cap_lift: true, max_volume: true, pin_first: 0, thermal_log: false, audio_uid: None, mic_capture: false, video_decoder: None, video_encoder: None, wifictl: String::new(),
                           bridgectl: String::new(), haptics: true, virgl: String::new(), crosvm: String::new(), gpu_host_floors: Floors::Deadline, crosvm_env: Vec::new(),
-                          takeover_reclaim: true, takeover_swappiness: None, takeover_wake: true, panel_rate_min: 0, take23: Default::default() };
+                          takeover_reclaim: true, takeover_swappiness: None, takeover_wake: true, panel_rate_min: 0, take23: Default::default(), host: Default::default() };
         assert!(check_boost(&l, &o, Some(&d)).unwrap_err().to_string().contains("--gpu-cap-lift needs --takeover"));
         assert!(check_boost(&l, &Options { takeover: true, ..o }, Some(&d)).is_ok());
     }
@@ -3196,9 +3249,9 @@ ${boostv:+ --boost $boostv --boost-state $D/boost.state}${kl:+ --keys $kl --scre
         let o = Options { seconds: 900, thp: true, bridge: String::new(), swipe_test: false, pin: false, droidvm: String::new(), gpu_floor_mhz: 0,
                           cpu_floor_percent: 0, gpu_idle_ms: 0, touch_boost: false, takeover: true, gpu_cap_lift: false, max_volume: true, pin_first: 0,
                           thermal_log: false, touch_time: false, vsync: None, pacectl: String::new(), perf: crate::vmperf::Perf { log: false, unpin: false },
-                          audio_uid: None, mic_capture: false, video_decoder: None, wifictl: String::new(), bridgectl: String::new(), haptics: true,
+                          audio_uid: None, mic_capture: false, video_decoder: None, video_encoder: None, wifictl: String::new(), bridgectl: String::new(), haptics: true,
                           virgl: String::new(), crosvm: String::new(), gpu_host_floors: Floors::Deadline, crosvm_env: Vec::new(), takeover_reclaim: true,
-                          takeover_swappiness: None, takeover_wake: true, panel_rate_min: 24, take23: Default::default() };
+                          takeover_swappiness: None, takeover_wake: true, panel_rate_min: 24, take23: Default::default(), host: Default::default() };
         let refused = check_boost(&l, &o, Some(&d)).unwrap_err().to_string();
         assert!(refused.contains("--panel-rate-min HZ: 1 to 119, with --takeover, --touch-boost"), "{refused}");
         assert!(check_boost(&l, &Options { panel_rate_min: 120, touch_boost: true, ..o }, Some(&d)).is_err());

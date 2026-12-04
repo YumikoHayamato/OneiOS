@@ -11,6 +11,7 @@ pub mod cpu;
 pub mod cycle;
 pub mod droidvm;
 pub mod hostshare;
+pub mod hostsw;
 pub mod hugepool;
 pub mod take23;
 pub mod hw;
@@ -282,9 +283,16 @@ pub enum Command {
         /// (its layout has it) and no device: iOS decodes in software, as before. Not run on the phone
         #[arg(long)]
         video_decoder: bool,
-        /// The uid of crosvm's decoder helper (crosvm's uid=, which its virtio-media needs)
+        /// The uid of crosvm's decoder helper (crosvm's uid=, which its virtio-media needs); the encoder's too
         #[arg(long, value_name = "UID", default_value_t = vmboot::VIDEO_DECODER_UID)]
         video_decoder_uid: u32,
+        /// 2026-12-04, with an Image made with xnuloader-crosvm --media --media-encoder (its .disks' `media-encoder`): crosvm's
+        /// virtio-media encoder too (`--virtio-media kind=encoder,uid=UID`, the phone's MediaCodec encoders in a helper under
+        /// --video-decoder-uid), so that iOS's VideoToolbox encodes H.264 and HEVC on the phone's hardware: screen recording
+        /// (ReplayKit), VTCompressionSession, CMPhoto's HEIC tiles. Without it such an Image's encoder node finds no device and
+        /// iOS encodes in software, as before. Not run on the phone
+        #[arg(long)]
+        video_encoder: bool,
         /// The Wi-Fi's bridge for the phone, for an Image made with --wifi, used in a takeover (runtime/bridges: make)
         #[arg(long, value_name = "FILE", default_value = "runtime/bridges/build/android/wifictl")]
         wifictl: String,
@@ -370,6 +378,52 @@ pub enum Command {
         /// this motor. 0: every request is played, as before. bridge.txt counts what was left out
         #[arg(long, value_name = "N", default_value_t = take23::HAPTIC_MIN)]
         haptic_min: u32,
+        /// 2026-12-03, an Image with the sound card: what crosvm plays for a period iOS queued late (crosvm's `underrun=`,
+        /// which the package's f7c6ce8 and take18b's crosvm both take): `silence` (crosvm's own: a hole, which clicks),
+        /// `repeat` (the tail of the last period, pitch-aligned and fading out), `wsola` or `lpc`. crosvm.log's
+        /// `playback stream resumed after ... with nothing queued` lines count the holes (0 to 7 a session so far)
+        #[arg(long, value_name = "silence|repeat|wsola|lpc", value_parser = hostsw::UNDERRUN)]
+        audio_underrun: Option<String>,
+        /// 2026-12-03, an Image with the sound card: crosvm's card pinned to the phone's speaker, whatever Android routes
+        /// media to (crosvm's `output_device_config=[[device_id=N]]`; N is the speaker's id in Android's audio policy, read on
+        /// the phone before crosvm starts: 3 in every session so far). run-v19 was silent at every volume: crosvm's endpoint
+        /// was opened on device 31, an output One UI had left connected (Bluetooth, inferred) and its stop took away. The
+        /// volume is still the one Android keeps for whatever output was active when the media volume was set
+        #[arg(long)]
+        audio_speaker: bool,
+        /// As --audio-speaker, with the Android device id named (for a phone whose audio policy dump is not read: run.txt's
+        /// `audio: ... the speaker's id: not read`)
+        #[arg(long, value_name = "ID")]
+        audio_device: Option<u32>,
+        /// 2026-12-03, with --crosvm FILE (take18b's crosvm): the AAudio performance mode of the output. That crosvm opens
+        /// it for power saving unless the endpoint names another (Droid-VM 13abbc1: the deep-buffer output, 168 ms where
+        /// they measured it, against 68 ms for `none`, the platform's own, which the package's crosvm has, and 21 ms for
+        /// `low_latency`); iOS's kernel reports 15 ms either way, so sound falls behind the picture by the difference. The
+        /// endpoint is then named in a table this tool writes ($D/audio.devices), and crosvm asks the platform what it runs
+        /// at and offers the guest no more (stereo, up to its rate). Not run on the phone
+        #[arg(long, value_name = "none|power_saving|low_latency", value_parser = hostsw::PERFORMANCE)]
+        audio_performance: Option<String>,
+        /// 2026-12-03, an Image with the bridge channel: `bridgectl serve` drives the motor through Android's vibrator HAL
+        /// (ONEIOS_HW_BACKEND_HAPTICS=treble; the motor's own input device as before when the HAL is not there) and takes
+        /// iOS's short taps as the HAL's predefined effects (TICK, CLICK, HEAVY_CLICK: ONEIOS_HAPTIC_NATIVE_IMPACTS=1), when
+        /// the Image's kernel has `oneios_native_impacts=1` too. Opt-in: every other vibration then goes through the HAL's
+        /// on() and amplitude as well, which this phone never ran. Taps weaker than oneios_haptic_impact_min (the kernel's,
+        /// 150 of 1000 by default) are not sent as impacts: they meet --haptic-min as before. `bridgectl
+        /// haptic-native-inspect` asks the HAL without moving the motor
+        #[arg(long)]
+        haptic_native: bool,
+        /// 2026-12-03, with --video-decoder and --crosvm FILE (take18b's crosvm): who decodes behind crosvm's virtio-media
+        /// decoder. `mediacodec` (crosvm's own default): Android's codec service, in the helper process. `msm-vidc`: the
+        /// phone's msm_vidc V4L2 decoder writing straight into the guest's buffers (the guest must lend buffers of its own
+        /// memory; 10-bit pictures come out as P010), MediaCodec where it cannot. `auto`: the direct driver for the sessions
+        /// that ask for decode order, MediaCodec for the rest. The package's crosvm refuses the key. Not run on the phone
+        #[arg(long, value_name = "mediacodec|auto|msm-vidc", value_parser = hostsw::VIDEO_BACKEND)]
+        video_decoder_backend: Option<String>,
+        /// 2026-12-03, repeatable: a word for crosvm's command line as it is, after its own options and before its devices
+        /// (an A/B of an option this tool has no switch for, e.g. `--crosvm-arg --mbi-spis --crosvm-arg 16` with take18b's
+        /// crosvm). Letters, digits and _ . , : = / [ ] # + @ % - only
+        #[arg(long, value_name = "WORD", allow_hyphen_values = true)]
+        crosvm_arg: Vec<String>,
         /// take23, with --takeover and take18's renderer: the clocks' orchestrator. The GPU's cap follows its load from 607 MHz
         /// up (the renderer's floor held it at 1200 MHz for 67 % of take22b at 16 % busy) and the vCPUs' clamp follows the
         /// guest's swaps on time (1024 down to 512). orch.txt; leave the flag out for the clocks as in take22
@@ -790,8 +844,8 @@ pub fn main(cli: Cli) -> i32 {
             HaltpollCommand::Load { ko, out } => haltpoll::load(&adb, &ko, &out),
             HaltpollCommand::Unload => haltpoll::unload(&adb),
         }),
-        Command::VmBoot { image, seconds, thp, out, stop, bridge, swipe_test, pin, droidvm, gpu_floor, cpu_floor, gpu_idle_timer, touch_boost, takeover, gpu_cap_lift, keep_gpu_cap, no_max_volume, pin_first, thermal_log, touch_time, vsync_lock, vsync_phase_us, pacectl, perf_log, unpin_workers, audio_uid, mic_capture, video_decoder, video_decoder_uid, wifictl, bridgectl, no_haptics, virgl, crosvm, gpu_host_floors, crosvm_env, no_takeover_reclaim, takeover_swappiness, no_takeover_wake, panel_rate_min, fill_after_stop, image_larger, host_keep_mib, pagecensus, host_overhead_mib, haptic_min, orchestrator, orchestrator_set } => Adb::connect(serial).and_then(|adb| {
-            if stop { vmboot::stop(&adb) } else { vmboot::vm_boot(&adb, &image, &out, &vmboot::Options { seconds, thp, bridge, swipe_test, pin, droidvm, gpu_floor_mhz: gpu_floor, cpu_floor_percent: cpu_floor, gpu_idle_ms: gpu_idle_timer, touch_boost, takeover, gpu_cap_lift: vmboot::gpu_cap_lift(takeover, gpu_cap_lift, keep_gpu_cap), max_volume: !no_max_volume, pin_first, thermal_log, touch_time, vsync: vsync_lock.then_some(vsync_phase_us), pacectl, perf: vmperf::Perf { log: perf_log, unpin: unpin_workers }, audio_uid, mic_capture, video_decoder: video_decoder.then_some(video_decoder_uid), wifictl, bridgectl, haptics: !no_haptics, virgl, crosvm, gpu_host_floors: vmboot::Floors::parse(&gpu_host_floors)?, crosvm_env, takeover_reclaim: !no_takeover_reclaim, takeover_swappiness, takeover_wake: !no_takeover_wake, panel_rate_min, take23: take23::Opts { pagecensus, overhead_mib: host_overhead_mib, haptic_min, fill_after_stop: fill_after_stop || !image_larger.is_empty(), larger: image_larger, keep_mib: host_keep_mib, orchestrator, orch_set: orchestrator_set } }) }
+        Command::VmBoot { image, seconds, thp, out, stop, bridge, swipe_test, pin, droidvm, gpu_floor, cpu_floor, gpu_idle_timer, touch_boost, takeover, gpu_cap_lift, keep_gpu_cap, no_max_volume, pin_first, thermal_log, touch_time, vsync_lock, vsync_phase_us, pacectl, perf_log, unpin_workers, audio_uid, mic_capture, video_decoder, video_decoder_uid, video_encoder, wifictl, bridgectl, no_haptics, virgl, crosvm, gpu_host_floors, crosvm_env, no_takeover_reclaim, takeover_swappiness, no_takeover_wake, panel_rate_min, fill_after_stop, image_larger, host_keep_mib, pagecensus, host_overhead_mib, haptic_min, audio_underrun, audio_speaker, audio_device, audio_performance, haptic_native, video_decoder_backend, crosvm_arg, orchestrator, orchestrator_set } => Adb::connect(serial).and_then(|adb| {
+            if stop { vmboot::stop(&adb) } else { vmboot::vm_boot(&adb, &image, &out, &vmboot::Options { seconds, thp, bridge, swipe_test, pin, droidvm, gpu_floor_mhz: gpu_floor, cpu_floor_percent: cpu_floor, gpu_idle_ms: gpu_idle_timer, touch_boost, takeover, gpu_cap_lift: vmboot::gpu_cap_lift(takeover, gpu_cap_lift, keep_gpu_cap), max_volume: !no_max_volume, pin_first, thermal_log, touch_time, vsync: vsync_lock.then_some(vsync_phase_us), pacectl, perf: vmperf::Perf { log: perf_log, unpin: unpin_workers }, audio_uid, mic_capture, video_decoder: video_decoder.then_some(video_decoder_uid), video_encoder: video_encoder.then_some(video_decoder_uid), wifictl, bridgectl, haptics: !no_haptics, virgl, crosvm, gpu_host_floors: vmboot::Floors::parse(&gpu_host_floors)?, crosvm_env, takeover_reclaim: !no_takeover_reclaim, takeover_swappiness, takeover_wake: !no_takeover_wake, panel_rate_min, take23: take23::Opts { pagecensus, overhead_mib: host_overhead_mib, haptic_min, fill_after_stop: fill_after_stop || !image_larger.is_empty(), larger: image_larger, keep_mib: host_keep_mib, orchestrator, orch_set: orchestrator_set }, host: hostsw::Opts { audio_underrun, audio_speaker, audio_device, audio_performance, haptic_native, video_backend: video_decoder_backend, crosvm_args: crosvm_arg } }) }
         }),
         Command::VmProbe { payload, mem, timeout, out, thp, droidvm, shared_ram, thp_shmem } => Adb::connect(serial).and_then(|adb| {
             let crosvm = match droidvm.as_deref() {

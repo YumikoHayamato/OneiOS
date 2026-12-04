@@ -39,6 +39,26 @@
 #   OUT          [C/images]
 #   RAMS         ["4096 4608 5120 5632"]
 #   ARGS_EXTRA   more boot arguments for every Image (an A/B test), after the ones above
+# Options that make OTHER Images (their names say so; the default ones are not touched), none of them proven on the phone:
+#   VM_SCREEN=WxH  the screen the VM scans out [720x1560: half the panel's 1440x3120 in each direction, for the battery]. The
+#   VM_SCALE=2|3 display helper fits any size to the panel and the touch is the panel's whole surface, so only the picture's
+#                sharpness, the GPU's work and memory change. VM_SCALE is iOS's points-to-pixels factor [3 for any other size,
+#                2 for 720x1560]: 1080x2340 at 3 keeps today's 360x780-point layout (every app looks the same, three times
+#                the pixels of the default two); 1440x3120 at 3 is the panel's own pixels with a 480x1040-point layout (a
+#                larger screen to iOS: more on it, smaller text); the loader takes 2 or 3 only. Names: PREFIX-WxH-RAM.img
+#                (kernel-consolidated-new-1080x2340-5120.img). Cost: backboardd's framebuffers and every full-screen layer
+#                grow with the pixels (2.25 times at 1080x2340, 4 at 1440x3120), so more GPU memory and work, more heat; a
+#                scale other than 2 is outside the baseline's image.args.base (offline-legacy-unit-scale=2): boot-next.sh
+#                takes it with ONEIOS_BASELINE_WAIVE="image.args.base=SCREEN WxH scale N, a test".
+#   MEDIA=1      the hardware video decoder (xnuloader-crosvm --media: /arm-io/virtio-media-0, crosvm's media_host pool,
+#                the codec archive started; MEDIA_MIB=N for the pool [192], out of the VM's RAM). Names: PREFIX-media-RAM.img.
+#                Booted with boot-next.sh ONEIOS_VIDEO_DECODER=1 (vm-boot --video-decoder); without it the pool is there
+#                and iOS decodes in software, as before.
+#   MEDIA_ENCODER=1 (with MEDIA=1) the hardware video encoder too (--media-encoder: /arm-io/virtio-media-1; screen
+#                recording, VTCompressionSession, CMPhoto's HEIC tiles on the phone's encoders). Names: PREFIX-mediaenc-RAM.img.
+#                Booted with ONEIOS_VIDEO_DECODER=1 ONEIOS_VIDEO_ENCODER=1. REC_HEVC=1 also leaves ReplayKit/recordingHEVC out
+#                of oneios-feature-off (HDR stays off: crosvm's encoder takes 8-bit pictures); outside the baseline's
+#                image.args.oneios-feature-off: ONEIOS_BASELINE_WAIVE="image.args.oneios-feature-off=HEVC recording test".
 # Nothing here talks to the phone. The script ends with the commands that stage the set on it.
 set -euo pipefail
 R=$(cd "$(dirname "$0")/.." && pwd)
@@ -92,8 +112,30 @@ TAKE25="$T18ARGS $JOBS $ALL $T23ARGS"
 # what the two sets add to take25's arguments
 PARITY=" oneios-dyld-rw-data-const=0 oneios-wired-log=0 oneios-pressure-big=0"
 NEW=",com.apple.lskdd,com.apple.lskdP7d oneios_native_impacts=1"     # the comma: the labels join oneios-disable-jobs
-base=(--jetsam-product V54 --swiotlb 32 --cpus 6 --display 720x1560 --scale 2 --hz 120 --shared-ram --gpu-scanout
-      --audio --wifi --bridge --prime-list "$PRIME")
+# (VM_SCREEN, not DISPLAY: a desktop session's DISPLAY=:0 is in every terminal's environment)
+SCREEN=${VM_SCREEN:-720x1560}
+case $SCREEN in [0-9]*x[0-9]*) ;; *) die "VM_SCREEN=WxH (720x1560, 1080x2340, 1440x3120)" ;; esac
+if [ "$SCREEN" = 720x1560 ]; then SCREEN_SCALE=${VM_SCALE:-2}; else SCREEN_SCALE=${VM_SCALE:-3}; fi
+case $SCREEN_SCALE in 2|3) ;; *) die "VM_SCALE=2 or 3 (the loader takes no other)" ;; esac
+VARIANT=""
+[ "$SCREEN" = 720x1560 ] || VARIANT="-$SCREEN"
+# a scale other than the size's own default is in the name too (720x1560 at 3: PREFIX-720x1560-x3-RAM.img)
+if { [ "$SCREEN" = 720x1560 ] && [ "$SCREEN_SCALE" != 2 ]; } || { [ "$SCREEN" != 720x1560 ] && [ "$SCREEN_SCALE" != 3 ]; }; then
+  VARIANT="-$SCREEN-x$SCREEN_SCALE"
+fi
+media=()
+if [ "${MEDIA:-}" = 1 ]; then
+  media=(--media --media-mib "${MEDIA_MIB:-192}")
+  if [ "${MEDIA_ENCODER:-}" = 1 ]; then media+=(--media-encoder); VARIANT="$VARIANT-mediaenc"; else VARIANT="$VARIANT-media"; fi
+elif [ -n "${MEDIA_ENCODER:-}${MEDIA_MIB:-}" ]; then die "MEDIA_ENCODER and MEDIA_MIB go with MEDIA=1"
+fi
+if [ "${REC_HEVC:-}" = 1 ]; then
+  [ "${MEDIA_ENCODER:-}" = 1 ] || die "REC_HEVC=1 goes with MEDIA=1 MEDIA_ENCODER=1 (HEVC recording on the CPU is what it was turned off for)"
+  TAKE25=${TAKE25/,ReplayKit\/recordingHEVC/}
+  VARIANT="$VARIANT-hevc"
+fi
+base=(--jetsam-product V54 --swiotlb 32 --cpus 6 --display "$SCREEN" --scale "$SCREEN_SCALE" --hz 120 --shared-ram --gpu-scanout
+      --audio --wifi --bridge --prime-list "$PRIME" ${media[@]+"${media[@]}"})
 IDENT=(--identity-tree "$IDT" --identity-groups artwork,memclass --identity-omit graphics-featureset-class,graphics-featureset-fallbacks --display-gamut sRGB)
 inbox=(); [ "$INBOX" = - ] || inbox=(--trust-inbox "$INBOX")
 mkdir -p "$OUT"
@@ -111,7 +153,7 @@ make_img() { local name=$1 ram=$2 args=$3
 for set in parity new; do
   [ "$WHICH" = both ] || [ "$WHICH" = "$set" ] || continue
   case $set in parity) add=$PARITY ;; new) add=$NEW ;; esac
-  for ram in ${RAMS:-4096 4608 5120 5632}; do make_img "kernel-consolidated-$set-$ram.img" "$ram" "$add"; done
+  for ram in ${RAMS:-4096 4608 5120 5632}; do make_img "kernel-consolidated-$set$VARIANT-$ram.img" "$ram" "$add"; done
 done
 (cd "$OUT" && sha256sum kernel-consolidated-*.img > SHA256SUMS)
 (cd "$SET" && sha256sum kernel.kc kernel.kc.hashes kernel.kc.gpuaddon overlay/userland/owner-trust.json manifest.json > "$C/SET-SHA256SUMS")
@@ -131,6 +173,6 @@ NEXT, by hand, with the phone connected and rooted (this script ran nothing on i
   2. the phone's manifest back into the set, and the Images again (they are made against the set's manifest.json):
        adb exec-out 'su -c "cat /data/local/tmp/oneios/image/manifest.json"' > $C/manifest-phone.json
        MANIFEST=$C/manifest-phone.json $0 $WHICH      # with the same variables as this run
-  3. boot: PREFIX = $OUT/kernel-consolidated-parity or $OUT/kernel-consolidated-new
+  3. boot: PREFIX = $OUT/kernel-consolidated-parity$VARIANT or $OUT/kernel-consolidated-new$VARIANT
   With another addon (the Metal parity build): ADDON=FILE.gpuaddon OWNER_TRUST=ITS-owner-trust.json $0, then 1 to 3.
 EOF

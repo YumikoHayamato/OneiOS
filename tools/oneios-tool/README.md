@@ -1774,6 +1774,20 @@ DIR (`phone-vmboot`), prints the run's disk, store and pool lines and crosvm's l
   Image's layout has it; boot.sh checks crosvm's tree for `media_host@POOL-PA` (`video:` lines in run.txt) and stops the
   VM before the kernel's decoder starts when it is elsewhere. Without the flag the Image runs with the pool and no device
   (iOS decodes in software, as before); the flag with an Image that has no pool is refused. Not run on the phone.
+- The hardware video encoder: `--video-encoder` (2026-12-04; an Image of `xnuloader-crosvm --shared-ram --media
+  --media-encoder`, whose disks list has `media-encoder` beside `media MIB POOL-PA`). crosvm then also gets
+  `--virtio-media kind=encoder,uid=UID` (the uid of `--video-decoder-uid`, default 2000), after the decoder; the kernel's
+  second media node takes it, and its VideoToolbox host lists H.264 and HEVC encoders (screen recording, VTCompressionSession,
+  CMPhoto's HEIC tiles; `kernel/patches/oneios-hosted/codec/README.md`). Refused for an Image without the node; without the
+  flag the node finds no device and iOS encodes in software. `vmboot::tests::an_image_with_the_decoders_pool_always_gets_it_and_the_device_only_when_asked` checks
+  the device's word and its absence. Not run on the phone.
+- The host-side switches of agent/host (2026-12-03, `hostsw.rs`, ported 2026-12-04): `--audio-underrun MODE`,
+  `--audio-speaker`, `--audio-device ID`, `--audio-performance MODE` (with `--crosvm FILE`), `--haptic-native` (bridgectl
+  serve on the vibrator HAL with ONEIOS_HAPTIC_NATIVE_IMPACTS=1; with the Image's `oneios_native_impacts=1`),
+  `--video-decoder-backend WHO` (with `--crosvm FILE`), `--crosvm-arg WORD`. For an Image with the sound card, run.txt also
+  says Android's connected outputs and the speaker's id before crosvm starts, and on which device crosvm's endpoint was opened
+  (the audio route of run-v19). Each is text added to boot.sh at a line `hostsw.rs` finds (refused when not found); its tests
+  run the route's lines with sh against a stand-in dumpsys.
 - The performance log: `--perf-log` (perf.txt; `vmperf.rs`): the GPU's limits and its time at each clock at the start and
   the end, every thread of crosvm (CPUs, class, CPU time, the scheduler's wait) 25 s in, each minute and as the stop is
   asked, surfaceflinger's vsync model and TimeStats (enabled and cleared at the start, disabled again at the end: the one thing it
