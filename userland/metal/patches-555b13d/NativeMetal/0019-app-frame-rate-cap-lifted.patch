@@ -114,7 +114,7 @@ index c77d870..def8955 100755
 +    char args[1100] = {};
 +    size_t size = sizeof(args) - 1;
 +    if (sysctlbyname("kern.bootargs", args, &size, nullptr, 0)) args[0] = 0;
-+    const char *mode = bootArgToken(args, "oneios-120hz=");
++    const char *mode = publish::bootArgToken(args, "oneios-120hz=");
 +    if (mode && !strncmp(mode, "oneios-120hz=0", 14) && (mode[14] == 0 || mode[14] == ' ')) return;
 +    const bool capOnly = mode && !strncmp(mode, "oneios-120hz=cap", 16) && (mode[16] == 0 || mode[16] == ' ');
 +    char identifier[256] = {};
@@ -129,14 +129,14 @@ index c77d870..def8955 100755
 +        const uint32_t reader[6] = {0xd0315ae9, 0xf940a129, 0xb100053f, 0x54001361, 0xd02fd8a9, 0x3968a129};
 +        const uint32_t block[2] = {0x902fd688, 0x3928a100};                                    // adrp x8; strb w0, [x8, #0xa28]
 +        uint32_t seen[6] = {}, stored[2] = {};
-+        if (!readTask(0x1844c3f78 + slide, seen, sizeof seen) || !readTask(0x184509048 + slide, stored, sizeof stored)) {
++        if (!publish::readTask(0x1844c3f78 + slide, seen, sizeof seen) || !publish::readTask(0x184509048 + slide, stored, sizeof stored)) {
 +            why = "QuartzCore's code could not be read";
 +        } else if (memcmp(seen, reader, sizeof reader) || memcmp(stored, block, sizeof block)) {
 +            why = "QuartzCore is not 24A446's (its words differ)";
 +        } else {
 +            dispatch_once((dispatch_once_t *)(0x1e7021140 + slide), ^{});   // the reader's token: its own block never runs now
 +            const uint8_t lifted = 1;
-+            if (!writeTask(0x1e3fd9a28 + slide, &lifted, sizeof lifted)) why = "the byte could not be written";
++            if (!publish::writeTask(0x1e3fd9a28 + slide, &lifted, sizeof lifted)) why = "the byte could not be written";
 +        }
 +    } else {
 +        why = "no CARenderServerStart (QuartzCore not loaded)";
