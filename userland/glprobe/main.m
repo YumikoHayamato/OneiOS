@@ -7,6 +7,7 @@
 //   3. Metal: the device, and the renderer's own shader library (default.metallib) through our Metal plug-in
 //   4. EAGLContext for ES 1, 2 and 3; with one, glGetString and a draw into a renderbuffer
 // What the frameworks print on stderr meanwhile is shown too.
+// v15 (2026-12-04, after run-gl5: the games stopped at a triangle fan): fans and a line loop in section 8.
 // v13 (2026-12-04, after run-gl2: two cocos2d games black with nothing reaching the plug-in): section 10, a cocos2d game's
 // setup in six variants.
 // v12 (2026-12-04, after run-gl1c: Delta's picture upside down): which way up each kind of target is (the layer's drawable,
@@ -580,6 +581,46 @@ static void probe_programs(void) {
         ok ? @"RIGHT" : @"WRONG");
     glDeleteProgram(p);
   }
+  // v15: GL_TRIANGLE_FAN and GL_LINE_LOOP, which the renderer hands Metal as private primitive types (6 and 5; run-gl5:
+  // "primitive 6 is not a Metal value", the whole command buffer refused, Geometry Dash stopped at its loading bar).
+  // A fan of four corners must cover both triangles (a corner of each is read); a loop's closing edge must be drawn.
+  {
+    GLuint p = glCreateProgram();
+    glAttachShader(p, compile(GL_VERTEX_SHADER, "attribute vec2 pos; void main() { gl_Position = vec4(pos, 0.0, 1.0); }"));
+    glAttachShader(p, compile(GL_FRAGMENT_SHADER, "precision mediump float; void main() { gl_FragColor = vec4(0.0, 1.0, 1.0, 1.0); }"));
+    glBindAttribLocation(p, 0, "pos"); glLinkProgram(p);
+    glUseProgram(p);
+    static const GLfloat corners[] = {-1, -1, 1, -1, 1, 1, -1, 1};          // a fan: (0 1 2) lower right, (0 2 3) upper left
+    static const GLfloat square[] = {-0.5f, -0.5f, 0.5f, -0.5f, 0.5f, 0.5f, -0.5f, 0.5f};   // a loop: its closing edge is the left one, x = 16
+    static const GLushort order[] = {0, 1, 2, 3};
+    glViewport(0, 0, 64, 64);
+    glEnableVertexAttribArray(0);
+    for (int kind = 0; kind < 3; kind++) {
+      glClearColor(1, 0, 1, 1); glClear(GL_COLOR_BUFFER_BIT);
+      glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, kind == 2 ? square : corners);
+      if (kind == 0) glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+      else if (kind == 1) glDrawElements(GL_TRIANGLE_FAN, 4, GL_UNSIGNED_SHORT, order);
+      else glDrawArrays(GL_LINE_LOOP, 0, 4);
+      GLenum drawn = glGetError();
+      GLubyte a[4] = {0}, b[4] = {0};
+      BOOL ok;
+      if (kind < 2) {
+        glReadPixels(60, 4, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, a); glReadPixels(4, 60, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, b);
+        ok = a[0] < 12 && a[1] > 240 && b[0] < 12 && b[1] > 240;
+      } else {
+        // the left edge somewhere in columns 15 to 17 at mid height, and the middle untouched
+        GLubyte edge[12] = {0};
+        glReadPixels(15, 32, 3, 1, GL_RGBA, GL_UNSIGNED_BYTE, edge); glReadPixels(32, 32, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, b);
+        int found = edge[0] < 12 ? 0 : edge[4] < 12 ? 1 : 2;
+        memcpy(a, edge + 4 * found, 4);
+        ok = a[0] < 12 && a[1] > 240 && b[0] > 240 && b[1] < 12;
+      }
+      say(@"program \"%s\": draw error 0x%04x; read back %d %d %d (want 0 255 255) and %d %d %d (want %s): %@",
+          kind == 0 ? "triangle fan, glDrawArrays" : kind == 1 ? "triangle fan, glDrawElements" : "line loop, glDrawArrays",
+          drawn, a[0], a[1], a[2], b[0], b[1], b[2], kind < 2 ? "0 255 255" : "255 0 255", ok ? @"RIGHT" : @"WRONG");
+    }
+    glDeleteProgram(p);
+  }
   glDeleteFramebuffers(1, &fb); glDeleteTextures(1, &target); glDeleteTextures(1, &source);
   [EAGLContext setCurrentContext:nil];
 }
@@ -865,7 +906,7 @@ static CIProbe *gCI;
   notes = [NSString stringWithContentsOfFile:[NSTemporaryDirectory() stringByAppendingPathComponent:@"oneios-gl/programs.log"] encoding:NSUTF8StringEncoding error:nil];
   if (notes.length > 3000) notes = [notes substringFromIndex:notes.length - 3000];
   say(@"== the plug-in's oneios-gl/programs.log after ES 1 (its end)\n%@", notes.length ? notes : @"(none)");
-  say(@"== done (v14)");
+  say(@"== done (v15)");
   UITextView *t = self.view.subviews.firstObject;
   if ([t isKindOfClass:[UITextView class]]) t.text = gReport;
 }
