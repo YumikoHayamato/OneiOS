@@ -643,6 +643,8 @@ static void tick(void) {
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <os/log.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 
 // ActivityStreamSPI.h's constants (see the head of this file)
 #define STREAM_DEBUG 0x00000020u
@@ -697,6 +699,16 @@ _Static_assert(offsetof(struct os_message, added_u8) == 168, "os_log_message_s l
 _Static_assert(sizeof(struct os_message) == 184, "os_log_message_s size");
 _Static_assert(offsetof(struct os_entry, proc_imagepath) == 32, "os_activity_stream_entry_s path");
 _Static_assert(offsetof(struct os_entry, u) == 56, "os_activity_stream_entry_s union");
+
+// A string pointer of a stream entry, or NULL when it does not point at mapped memory (checked by the kernel, no fault).
+static const char *readable(const char *p) {
+  if (!p || (uintptr_t)p < 0x1000) return NULL;
+  char c;
+  mach_vm_size_t got = 0;
+  if (mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)(uintptr_t)p, 1, (mach_vm_address_t)(uintptr_t)&c, &got) != KERN_SUCCESS || got != 1)
+    return NULL;
+  return p;
+}
 
 typedef bool (^stream_block_t)(struct os_entry *entry, int error);
 typedef void (^event_block_t)(void *stream, uint32_t event);
@@ -785,7 +797,7 @@ static const char *format_entry(void *ctx) {
   static char *last;
   free(last);
   last = copy_formatted_message ? copy_formatted_message(&e->u.log) : NULL;
-  if (!last && e->u.log.format) last = strdup(e->u.log.format);
+  if (!last && readable(e->u.log.format)) last = strdup(e->u.log.format);
   return last;
 }
 
@@ -812,10 +824,12 @@ static bool on_entry(struct os_entry *e, int error, unsigned generation) {
   if (x.level != LV_DEFAULT && x.level != LV_INFO && x.level != LV_DEBUG && x.level != LV_ERROR && x.level != LV_FAULT)
     x.level = LV_UNKNOWN;
   x.pid = e->pid;
-  x.proc = base_name(e->proc_imagepath);
-  x.sender = base_name(e->u.log.c.image_path);
-  x.subsystem = e->u.log.subsystem;
-  x.category = e->u.log.category;
+  // Some entries (run-parity1, 04/12: a crash every 30 s in strrchr at 0x1ca00000001) carry other data where these
+  // pointers are: each string is used only when its first byte can be read.
+  x.proc = base_name(readable(e->proc_imagepath));
+  x.sender = base_name(readable(e->u.log.c.image_path));
+  x.subsystem = readable(e->u.log.subsystem);
+  x.category = readable(e->u.log.category);
   handle(&x, format_entry, e);
   pthread_mutex_unlock(&lock);
   return true;
