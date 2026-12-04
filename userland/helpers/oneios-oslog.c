@@ -51,12 +51,15 @@
 //
 // The level is the type byte of the entry's trace id (bits 8..15), as LoggingSupport's own event class reads it.
 //
-// The self-test, at start, says in log/oslog.log whether all of this holds on the running iOS: how many of the first
-// log lines carry a process path; whether one default and one error line of our own (os_log) came back, with their
-// text, subsystem and category; and whether the level reads 0x00 and 0x10 for them (three other places are tried
-// when it does not; when none fits the level is "?" and lines are kept by the proc=, sender=, subsystem=, match= and
-// app rules only). When any of it fails, the raw bytes of a few entries follow ("raw entry ..."), with every pointer
-// in them that points at text: enough to read the layout of another iOS off the log.
+// The self-test, at start, says in log/oslog.log whether all of this holds on the running iOS. First the layout, on
+// the first 200 log lines of any process: how many carry a process path, and whether the first 20 texts format; a
+// wrong layout is said at once and nothing is kept. Then our own lines: whether one default and one error line
+// (os_log) came back, with their text, subsystem and category, and whether the level reads 0x00 and 0x10 for them
+// (three other places are tried when it does not; when none fits the level is "?" and lines are kept by the proc=,
+// sender=, subsystem=, match= and app rules only). "self-test ok" needs all of it; "layout ok, own lines not back"
+// means the lines are kept and the level is not checked. Whenever it is not "ok", the raw bytes of a few entries
+// follow ("raw entry ..."), with every pointer in them that points at text: enough to read the layout of another
+// iOS off the log.
 //
 // Status (start, the stream's events, the self-test, counts every 10 minutes) goes to stdout, which oneios-init keeps
 // in log/oslog.log; a start line and failures also go to the console as "ONEIOS-OSLOG ...". The service must not be
@@ -269,6 +272,7 @@ static const char *builtin[] = {
   "subsystem=com.apple.runningboard", "subsystem=com.apple.FrontBoard",
   "subsystem=com.apple.corehaptics", "subsystem=com.apple.coreaudio:h", "subsystem=com.apple.coreaudio:sss",
   "subsystem=com.apple.UIKit:Feedback", "subsystem=com.apple.UIKit:UIKBFeedbackGenerator", "subsystem=com.apple.ToneLibrary",
+  "proc=audiomxd", "subsystem=com.apple.BackBoard:Common",
   "apps=1", "scan=1", "match=discord", "console=match", NULL,
 };
 
@@ -767,10 +771,14 @@ static os_log_t selftest_log;
 static unsigned own_seen, own_text;          // log entries of our pid before the self-test ended; those with a text
 static char own_proc[64];
 
-// The layout's own check: the first log lines of any process, with a process and a library path or without.
+// The layout's own check, whether or not our lines come back: of the first SAMPLE log lines of any process, those
+// with a process and a library path; of the first SAMPLE_TEXTS of other processes, those whose text formats. Judged
+// once (layout_judge): 1 ok, -1 wrong (then no entry is formatted or kept: its pointers are not what we think).
 #define SAMPLE 200
-static unsigned sample_n, sample_proc, sample_sender;
+#define SAMPLE_TEXTS 20
+static unsigned sample_n, sample_proc, sample_sender, sample_formatted, sample_text;
 static char sample_first[96];
+static int layout_state;
 
 // A few entries as they came, said when the self-test fails: up to 3 of the first lines, up to 2 of our own.
 #define DUMPS 5
@@ -854,6 +862,22 @@ static void dumps_say(void) {
   }
 }
 
+// The layout's verdict (under the lock), as soon as the sample is full: a wrong layout is said, with the raw
+// entries, before anything else can go wrong with it.
+static void layout_judge(void) {
+  if (layout_state || !sample_n) return;
+  int ok = sample_proc * 4 >= sample_n && (!sample_formatted || sample_text);
+  layout_state = ok ? 1 : -1;
+  say("self-test: layout %s: %u of the first %u log lines carry a process path (the first: %s), %u a library path; "
+      "%u of %u texts formatted", ok ? "ok" : "WRONG", sample_proc, sample_n, sample_first[0] ? sample_first : "none",
+      sample_sender, sample_text, sample_formatted);
+  if (ok) return;
+  say("self-test FAILED: layout. No line is kept. The raw bytes of a few entries follow: read the layout off them");
+  console_say("ONEIOS-OSLOG self-test FAILED: layout (%u of %u lines with a process path); nothing is kept; raw entries "
+              "in /private/var/oneios/log/oslog.log", sample_proc, sample_n);
+  dumps_say();
+}
+
 // Our two self-test lines (on `queue`, without the lock).
 static void selftest_send(void) {
   pthread_mutex_lock(&lock);
@@ -870,7 +894,9 @@ static void selftest_send(void) {
 static void selftest_report(void) {
   selftest_done = 1;
   int both = selftest_seen[0] && selftest_seen[1];
-  int layout = sample_n > 0 && sample_proc * 2 >= sample_n;
+  layout_judge();
+  if (!layout_state) say("self-test: layout not judged yet: no log line of any process has come");
+  int layout = layout_state > 0;
   int names = both && selftest_names[0] && selftest_names[1];
   int found = -1;
   if (both) {
@@ -879,8 +905,6 @@ static void selftest_report(void) {
       if (selftest_value[0][order[i]] == LV_DEFAULT && selftest_value[1][order[i]] == LV_ERROR) found = order[i];
     level_source = found;
   }
-  say("self-test: layout %s: %u of the first %u log lines carry a process path (the first: %s), %u a library path",
-      layout ? "ok" : "WRONG", sample_proc, sample_n, sample_first[0] ? sample_first : "none", sample_sender);
   say("self-test: our own lines: %u entries of pid %d seen (%u with a text; process name read: %s), default line %s, "
       "error line %s, subsystem and category %s (%lu entries seen in all)", own_seen, (int)self_pid, own_text,
       own_proc[0] ? own_proc : "none", selftest_seen[0] ? "back" : "NOT back", selftest_seen[1] ? "back" : "NOT back",
@@ -906,10 +930,17 @@ static void selftest_report(void) {
     console_say("ONEIOS-OSLOG self-test ok: layout and levels work; log %s", out_path);
     return;
   }
+  if (layout && !both) {     // not known to be wrong: diagnosticd may not send a client its own lines
+    say("self-test: layout ok, our own lines not back: the level is not checked. Raw entries follow, to check by eye");
+    console_say("ONEIOS-OSLOG self-test: layout ok, own lines not back, level unchecked; log %s", out_path);
+    dumps_say();
+    return;
+  }
   char failed[120];
-  snprintf(failed, sizeof failed, "%s%s%s%s%s", layout ? "" : " layout", own_seen ? "" : " no-entry-of-our-pid",
-           both ? "" : own_text ? " our-lines-not-recognised" : own_seen ? " no-text" : "", both && !names ? " names" : "",
-           both && found < 0 ? " level" : "");
+  if (!layout)               // our own lines were not looked at, or nothing came at all
+    snprintf(failed, sizeof failed, "%s", layout_state ? " layout" : " no-log-line-came");
+  else                       // both lines are back: their names or their level are not what was sent
+    snprintf(failed, sizeof failed, "%s%s", names ? "" : " names", found < 0 ? " level" : "");
   say("self-test FAILED:%s. The raw bytes of a few entries follow: read the layout off them", failed);
   console_say("ONEIOS-OSLOG self-test FAILED:%s; raw entries in /private/var/oneios/log/oslog.log", failed);
   dumps_say();
@@ -969,17 +1000,22 @@ static bool on_entry(struct os_entry *e, int error, unsigned generation) {
   if (x.sender && !*x.sender) x.sender = NULL;
   x.subsystem = readable(e->u.log.subsystem);
   x.category = readable(e->u.log.category);
-  if (!selftest_done) {
-    if (sample_n < SAMPLE) {
-      sample_n++;
-      if (path && path[0] == '/') {
-        sample_proc++;
-        if (!sample_first[0]) snprintf(sample_first, sizeof sample_first, "%s", path);
-      }
-      if (library && library[0] == '/') sample_sender++;
+  if (!layout_state) {
+    sample_n++;
+    if (path && path[0] == '/') {
+      sample_proc++;
+      if (!sample_first[0]) snprintf(sample_first, sizeof sample_first, "%s", path);
     }
-    if (e->pid != self_pid) capture(e, 0);
+    if (library && library[0] == '/') sample_sender++;
+    if (e->pid != self_pid && sample_formatted < SAMPLE_TEXTS) {
+      const char *text = format_entry(e);
+      sample_formatted++;
+      if (text && *text) sample_text++;
+    }
+    if (sample_n >= SAMPLE) layout_judge();
   }
+  if (e->pid != self_pid) capture(e, 0);     // the first few only
+  if (layout_state < 0) { pthread_mutex_unlock(&lock); return true; }
   if (e->pid == self_pid) {                // our own lines: the self-test only, never written (no loop)
     if (!selftest_done) selftest_entry(e, &x, format_entry(e));
     pthread_mutex_unlock(&lock);

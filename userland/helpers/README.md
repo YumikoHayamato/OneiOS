@@ -37,8 +37,9 @@ What: a root service that asks diagnosticd for the live stream of every process 
   bundle id, name and executable of every app in Yumi Installer's records (`/private/var/oneios/yumi-installer/installed`,
   read again when it changes) and every line of the app's own process; `match=discord` (2026-12-03's case, also when
   the bundle id is `<private>`); who asks for a vibration and who serves it (`com.apple.corehaptics`, UIKit's
-  `Feedback*` categories, `com.apple.ToneLibrary`; in audiomxd, which holds the haptic server on 24A446, the
-  `com.apple.coreaudio` categories `h*` and `sss`; `subsystem=NAME:CAT` is a subsystem with the start of a category);
+  `Feedback*` categories, `com.apple.ToneLibrary`; all of audiomxd, which holds the haptic server on 24A446:
+  `com.apple.coreaudio` categories `h*`, and `sss` for system sounds; backboardd's `com.apple.BackBoard:Common`;
+  `subsystem=NAME:CAT` is a subsystem with the start of a category);
   `match=`, `drop=`, `info=1`/`debug=1`, `console=`. The head of `oneios-oslog.c` lists every key.
 - **Output** `/private/var/oneios/log/syslog.log`, written once a second (an app line at once), fsync every 5 s,
   rotated to `syslog.log.1` at 20 MB (40 MB at most). App lines also go to the console (`oslog: ...`, at most 20 a
@@ -48,9 +49,11 @@ What: a root service that asks diagnosticd for the live stream of every process 
   bytes on 24A446 (uid at +0x10, the process's uuid and path pointers at +0x14 and +0x1c, the per-type part at +0x34,
   236 bytes for a log message); the level is the type byte of the trace id. Until 2026-12-04 the helper read the head
   unpacked, 4 bytes off: 300,000 entries seen, none kept. At start the self-test says in `log/oslog.log` how many of
-  the first 200 log lines carry a process path, whether a default and an error line of its own came back with their
-  text, subsystem and category, and where the level reads 0x00/0x10: `self-test ok: the entry layout works`, or
-  `self-test FAILED: <what>` followed by `raw entry N +0x..: <hex>` lines (up to five entries, 236 bytes each) and,
+  the first 200 log lines carry a process path and whether the first 20 texts format (a wrong layout is said at once,
+  and nothing is kept), then whether a default and an error line of its own came back with their text, subsystem
+  and category, and where the level reads 0x00/0x10: `self-test ok: the entry layout works`; or `layout ok, our own
+  lines not back` (lines are kept, the level is not checked); or `self-test FAILED: <what>`. The last two are
+  followed by `raw entry N +0x..: <hex>` lines (up to five entries, 236 bytes each) and,
   for each, every pointer in it that points at text (`+0x1c="/usr/libexec/..."`): the layout of another iOS can be
   read off that. `level_byte=N` forces one of the four places the status prints for the level.
 - **Cost:** no info/debug lines unless asked; the filter takes well under a microsecond an entry on the PC

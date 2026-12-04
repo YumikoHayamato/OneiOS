@@ -130,7 +130,7 @@ check "a missing filter: the built-in rules" "$T/status3.txt" "missing: built-in
 check "built-in: runningboardd's default lines" "$T/b.log" "runningboard default line"
 check "built-in: the haptic server's lines" "$T/b.log" "haptic server start"
 check "built-in: CoreHaptics' client lines" "$T/b.log" "[com.apple.corehaptics:hcln] client finishing"
-absent "built-in: not the rest of audiomxd" "$T/b.log" "audio queue chatter"
+check "built-in: all of audiomxd" "$T/b.log" "audio queue chatter"
 check "built-in: FrontBoard's lines" "$T/b.log" "frontboard about Discordant"
 
 # a filter others can write is not used
