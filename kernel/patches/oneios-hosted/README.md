@@ -1594,8 +1594,7 @@ Undo: `oneios-disable-jobs=com.apple.accessibility.axassetsd` (the list before 0
 here (no AON, no SEP, no FairPlay); a client that looks up `com.apple.lskdd` gets no service at once instead of a
 daemon that exits. If a client then retries in a loop (as Maps did with navd), `oneios-cpu` lines show it.
 
-Checked: `git apply --check` after 0096 on the take22-25 tree, `-fsyntax-only` of the patched `kern_exec.c` with the native
-compile record. Not booted. Built into the consolidated kernel of 2026-12-04.
+Checked: the series (84 patches) applies in order on the base tree. Not booted. Built into the consolidated kernel of 2026-12-04.
 
 A list in `oneios-disable-jobs` replaces the default one (0086 reads the argument over it): take22-25's Images give
 `com.apple.accessibility.axassetsd,com.apple.aonsensed,com.apple.prngseedd`, so with those arguments unchanged lskdd and
