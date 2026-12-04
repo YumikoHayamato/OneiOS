@@ -236,8 +236,8 @@ def check_frontend(path):
     blit = re.findall(r'^- \(void\)copyFromTexture:[^{]*options:\(MTLBlitOption\)options \{\n \(void\)options;\n.*?^\}\n', source, re.M | re.S)
     calls = re.findall(r'^  void glProgram(?:Pass|PipelineRefused)\(.*\n  glProgram.*\n', source, re.M)
     found = (len(blocks), len(lines), len(answers), len(blit), len(calls), len(draws))
-    if found != (5, 6, 12, 1, 2, 2):
-        sys.exit('glir-check: %s: NativeMetal 0015 outside its section: %r blocks, lines, answers, copies, calls, draws found, (5, 6, 12, 1, 2, 2) expected'
+    if found != (5, 7, 12, 1, 2, 2):
+        sys.exit('glir-check: %s: NativeMetal 0015 outside its section: %r blocks, lines, answers, copies, calls, draws found, (5, 7, 12, 1, 2, 2) expected'
                  % (path, found))
     parts.append('@interface NBRenderEncoder : NSObject\n@end\n@implementation NBRenderEncoder\n%s%s'
                  '- (void)hunks:(MTLViewport)v scissor:(MTLScissorRect)r winding:(MTLWinding)w step:(uint32_t)step surface:(IOSurfaceRef)surface\n'

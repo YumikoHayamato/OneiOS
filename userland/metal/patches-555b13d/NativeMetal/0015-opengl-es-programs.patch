@@ -96,13 +96,15 @@ sPrimType), private values Apple's drivers take; the runtime refused the draw an
 now drawn through an index buffer made at the draw: a fan as its triangles (0, i, i + 1), a loop as the closed line
 strip; an indexed one over the draw's own indices, read from the index buffer's bytes.
 A view asked as a multisampled type of a texture the base made with one sample is asked as the type the texture has
-(TextureView(TypeIncompatible) in the probe's multisampled square).
+(TextureView(TypeIncompatible) in the probe's multisampled square; both typed view calls, the one with a swizzle is
+the one that was refused). The games' logs have no such line.
 ES 1: the vertex state's module states fast math both disabled and enabled (Abi(BadValue) at air.compile_options) and
 puts interpolation words on its position and point size outputs (Abi(UnknownKey) air.perspective): both respelled in
 the module's text. The respelling function, compiled from this file and run on that run's two ES 1 modules through
 LLVM 22's C API, gives modules the stack's translator compiles (spirv-val passes).
 "render pipeline reflection refused ... air.arg_type_name" in the same logs is not a failure: the reflection is nil and
-the pipeline is made; the renderer keeps the reflection object and sends it none of its 227 selectors. Not changed.
+the pipeline is made (GL Probe's uniform and texture programs were right beside twelve such lines in that run); the
+renderer keeps the reflection object and sends it nothing through its selector stubs. Not changed.
 The late multisample resolve (inverted, into the drawable) is still not done: it needs a mirrored draw, not a copy.
 Applies only after: 0013-opengl-es-renderer-calls.patch
 Switch: oneios-gl-programs=0 (ONEIOS_GL_PROGRAMS=0) leaves the functions Apple's, as before the patch. oneios-gl-dump=1
@@ -118,7 +120,7 @@ GLEngine wrote in the same process. Programs with uniforms read through the buff
 the program is written out. Removable: yes (ONEIOS_METAL_SKIP=opengl-es-programs). After 0013 (it edits 0013's queue answer).
 
 diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
-index 56e6734..6773265 100755
+index 56e6734..e7e991e 100755
 --- a/NativeBridgeMetalFrontend.mm
 +++ b/NativeBridgeMetalFrontend.mm
 @@ -546,6 +546,7 @@ static bool harmlessProblem(NSString *what) {
@@ -188,7 +190,7 @@ index 56e6734..6773265 100755
  - (NSUInteger)swizzleKey {const uint64_t s=_descriptor.swizzle;return ((s>>32)&1)?(NSUInteger)(uint32_t)s:(NSUInteger)0x05040302u;}
  - (MTLTextureSwizzleChannels)swizzle {
   const uint64_t s=_descriptor.swizzle;
-@@ -1780,6 +1796,7 @@ NB_RESOURCE_SPI
+@@ -1780,11 +1796,13 @@ NB_RESOURCE_SPI
   return [self view:nmb_texture_new_view(_handle,format,0,nullptr,nullptr,true)];
  }
  - (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)format textureType:(MTLTextureType)type levels:(NSRange)levels slices:(NSRange)slices {
@@ -196,7 +198,13 @@ index 56e6734..6773265 100755
   const uint64_t l[2]={levels.location,levels.length},s[2]={slices.location,slices.length};
   if(isPvrtc(format))format=(MTLPixelFormat)pvrtcCarrier(format);
   return [self view:nmb_texture_new_view(_handle,format,type,l,s,false)];
-@@ -2340,6 +2357,11 @@ static NBFunction *ciKernelFunction(NBLibrary *library,NSString *name) {
+ }
+ - (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)format textureType:(MTLTextureType)type levels:(NSRange)levels slices:(NSRange)slices swizzle:(MTLTextureSwizzleChannels)swizzle {
++ {NSUInteger glProgramViewType(NSUInteger);type=(MTLTextureType)glProgramViewType((NSUInteger)type);}   // OneiOS (OpenGL ES programs)
+  const uint64_t l[2]={levels.location,levels.length},r[2]={slices.location,slices.length};
+  if(isPvrtc(format))format=(MTLPixelFormat)pvrtcCarrier(format);
+  return [self view:nmb_texture_new_view_swizzle(_handle,format,type,l,r,packedSwizzle(swizzle))];
+@@ -2340,6 +2358,11 @@ static NBFunction *ciKernelFunction(NBLibrary *library,NSString *name) {
  @end
  @implementation NBDepthStencil
  - (void)dealloc {DetailSpan timing(13,(uintptr_t)_handle);nmb_depth_stencil_release(_handle);}
@@ -208,7 +216,7 @@ index 56e6734..6773265 100755
  @end
  
  // ---- indirect command buffers ----
-@@ -3610,7 +3632,33 @@ static uint64_t encodeCommandOf(id object) {
+@@ -3610,7 +3633,33 @@ static uint64_t encodeCommandOf(id object) {
   if(gDrawStats)[self noteState:kDSDepth key:0 object:(__bridge const void *)state value:0];
   ENCODE([self check:nmb_render_set_depth_stencil(self.handle,state?[(NBDepthStencil *)state handle]:nullptr) what:"setDepthStencilState"]);
  }
@@ -242,7 +250,7 @@ index 56e6734..6773265 100755
   const std::array<double,6> values={v.originX,v.originY,v.width,v.height,v.znear,v.zfar};
   if(dumpMaybe(self.commandBuffer) && dumpShown(self.dumpDraws+1))dumpLine(self.commandBuffer,[NSString stringWithFormat:@"pass %u viewport %g,%g %gx%g depth %g..%g",self.commandBuffer.dumpPasses,
                                                   v.originX,v.originY,v.width,v.height,v.znear,v.zfar]);
-@@ -3631,6 +3679,14 @@ static uint64_t encodeCommandOf(id object) {
+@@ -3631,6 +3680,14 @@ static uint64_t encodeCommandOf(id object) {
   ENCODE([self check:nmb_render_set_scissors(self.handle,values.data(),count) what:"setScissorRects"]);
  }
  - (void)setScissorRect:(MTLScissorRect)r {
@@ -257,7 +265,7 @@ index 56e6734..6773265 100755
   const std::array<uint64_t,4> values={r.x,r.y,r.width,r.height};
   [self noteScissor:&r count:1];
   if(dumpMaybe(self.commandBuffer) && dumpShown(self.dumpDraws+1))dumpLine(self.commandBuffer,[NSString stringWithFormat:@"pass %u scissor %lu,%lu %lux%lu",self.commandBuffer.dumpPasses,
-@@ -3646,7 +3702,13 @@ static uint64_t encodeCommandOf(id object) {
+@@ -3646,7 +3703,13 @@ static uint64_t encodeCommandOf(id object) {
   if(gDrawStats)[self noteState:kDSOther key:UINT32_MAX object:nullptr value:0];ENCODE([self check:nmb_render_set_raster(self.handle,cull.unsignedLongLongValue,winding.unsignedLongLongValue,fill.unsignedLongLongValue) what:"raster state"]);
  }
  - (void)setCullMode:(MTLCullMode)m {objc_setAssociatedObject(self,"cull",@(m),OBJC_ASSOCIATION_RETAIN);[self raster];}
@@ -272,7 +280,7 @@ index 56e6734..6773265 100755
  - (void)setTriangleFillMode:(MTLTriangleFillMode)f {objc_setAssociatedObject(self,"fill",@(f),OBJC_ASSOCIATION_RETAIN);[self raster];}
  - (void)setDepthBias:(float)bias slopeScale:(float)slope clamp:(float)clamp {
   if(gDrawStats)[self noteState:kDSOther key:UINT32_MAX object:nullptr value:0];ENCODE([self check:nmb_render_set_depth_bias(self.handle,bias,slope,clamp) what:"setDepthBias"]);
-@@ -3715,6 +3777,10 @@ static uint64_t encodeCommandOf(id object) {
+@@ -3715,6 +3778,10 @@ static uint64_t encodeCommandOf(id object) {
   return skip.pass && self.commandBuffer.dumpPasses==skip.pass && index>=skip.first && index<=skip.last;
  }
  - (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)n instanceCount:(NSUInteger)i baseInstance:(NSUInteger)b {
@@ -283,7 +291,7 @@ index 56e6734..6773265 100755
   if([self skipDraw])return;
   gDraws++;self.commandBuffer->encodedWork.draws++;if(gDrawStats)[self noteDraw];[self noteDrawArea];
   if(dumpMaybe(self.commandBuffer))[self dumpDraw:[NSString stringWithFormat:@"prim %lu start %lu count %lu instances %lu base %lu",(unsigned long)t,(unsigned long)s,(unsigned long)n,
-@@ -3730,6 +3796,10 @@ static uint64_t encodeCommandOf(id object) {
+@@ -3730,6 +3797,10 @@ static uint64_t encodeCommandOf(id object) {
  - (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)n indexType:(MTLIndexType)k indexBuffer:(id<MTLBuffer>)b indexBufferOffset:(NSUInteger)o
                  instanceCount:(NSUInteger)i baseVertex:(NSInteger)v baseInstance:(NSUInteger)bi {
   if(![(id)b isKindOfClass:[NBBuffer class]]){[self.commandBuffer refuse:@"foreign index buffer"];return;}
@@ -294,7 +302,7 @@ index 56e6734..6773265 100755
   [self.commandBuffer own:b];
   if([self skipDraw])return;
   gDraws++;self.commandBuffer->encodedWork.draws++;if(gDrawStats)[self noteDraw];[self noteDrawArea];
-@@ -3899,6 +3969,18 @@ static uint64_t encodeCommandOf(id object) {
+@@ -3899,6 +3970,18 @@ static uint64_t encodeCommandOf(id object) {
   if(![self icbs:NB_OBJECTS(b) count:1])return;
   ENCODE([self check:nmb_blit_reset_icb(self.handle,[(NBIndirectCommandBuffer *)b handle],r.location,r.length,true) what:"optimizeIndirectCommandBuffer"]);
  }
@@ -313,7 +321,7 @@ index 56e6734..6773265 100755
  - (void)copyFromTexture:(id<MTLTexture>)s sourceSlice:(NSUInteger)ss sourceLevel:(NSUInteger)sl sourceOrigin:(MTLOrigin)so sourceSize:(MTLSize)z
                toTexture:(id<MTLTexture>)d destinationSlice:(NSUInteger)ds destinationLevel:(NSUInteger)dl destinationOrigin:(MTLOrigin)dO {
   if(![self textures:NB_OBJECTS(s,d) count:2])return;
-@@ -4523,6 +4605,9 @@ static void noteSampleBuffers(id attachments,const char *what) {
+@@ -4523,6 +4606,9 @@ static void noteSampleBuffers(id attachments,const char *what) {
    }
    ((NBRenderEncoder *)made).passKey=(t0?(uint64_t)t0.pixelFormat:0)|((uint64_t)d.colorAttachments[0].loadAction<<16)|
     (uint64_t)([(id)t0 isKindOfClass:[NBTexture class]] && ((NBTexture *)t0).surface?1:0)<<18|big<<19;
@@ -323,7 +331,7 @@ index 56e6734..6773265 100755
   }
   return made;
  }
-@@ -5573,6 +5658,612 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
+@@ -5573,6 +5659,614 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
  @protocol NBOriginalStitching
  - (NSString *)newDagStringWithGraphs:(NSArray<MTLFunctionStitchingGraph *> *)graphs;
  @end
@@ -816,7 +824,9 @@ index 56e6734..6773265 100755
 + const bool surface=((NBTexture *)target).surface!=nullptr;
 + const bool mirrored=(readInvert && inverted)!=(experiment && surface);
 + const uint64_t height=std::max<uint64_t>(1,(uint64_t)[(id<MTLTexture>)target height]>>attachment.level)&0xffffffffu;
-+ gGLPasses++;
++ // (the hundredth, thousandth and ten thousandth pass are said: a picture that stops while passes go on, or with them)
++ const uint32_t passes=gGLPasses.fetch_add(1)+1;
++ if(passes==100 || passes==1000 || passes==10000)glProgramNote([NSString stringWithFormat:@"%u passes begun",passes]);
 + objc_setAssociatedObject(encoder,&kGLPassKept,@(height|(uint64_t)mirrored<<32|(uint64_t)surface<<33),OBJC_ASSOCIATION_RETAIN);
 + // Metal's default winding, the other way: an app that culls sets its own after this
 + if(mirrored)[(id<MTLRenderCommandEncoder>)encoder setFrontFacingWinding:MTLWindingClockwise];
@@ -936,7 +946,7 @@ index 56e6734..6773265 100755
  @interface NBDeviceMethods : NSObject
  @end
  static void fillBaseLimits(id device);
-@@ -5718,7 +6409,10 @@ static void fillBaseLimits(id device);
+@@ -5718,7 +6412,10 @@ static void fillBaseLimits(id device);
  // its GLDFramebufferRec::updateState sums the colour attachments' bits per pixel and refuses them above maxFramebufferStorageBits
  // (the inherited _MTLDevice one is 0: every framebuffer GL_FRAMEBUFFER_UNSUPPORTED). 1024 = eight RGBA32 attachments: this GPU has
  // no tile memory budget of its own.
@@ -948,7 +958,7 @@ index 56e6734..6773265 100755
  - (NSUInteger)maxFramebufferStorageBits {return 1024;}
  - (id<MTLCommandQueue>)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)count {
   NmbQueue *handle=nmb_queue_new_with_max_command_buffer_count(gDevice,count);
-@@ -5930,6 +6624,25 @@ static void reportUnreadableLibrary(NSString *path) {
+@@ -5930,6 +6627,25 @@ static void reportUnreadableLibrary(NSString *path) {
    if(handler)handler(library,error);
   });
  }
@@ -974,7 +984,7 @@ index 56e6734..6773265 100755
  // Function stitching (Core Image makes its kernels so: a DAG of ci_stdlib_stitchable's functions with builtin and buffer nodes) is the
  // front end's request 14, as Metal's own MTLLibraryBuilder writes it: u32 fourcc tags, 'dag ' and the graphs' DAG text NUL-terminated,
  // 'numf' and the u32 count of functions, then for each function 'bitc', the u32 size and its wrapped bitcode. The reply is a metallib
-@@ -6139,6 +6852,8 @@ static void computeRefused(id<MTLFunction> function,NSString *why) {
+@@ -6139,6 +6855,8 @@ static void computeRefused(id<MTLFunction> function,NSString *why) {
        (unsigned long)d.fragmentLinkedFunctions.functions.count,(unsigned long)d.fragmentLinkedFunctions.privateFunctions.count,
        [names componentsJoinedByString:@","],(unsigned long)d.fragmentPreloadedLibraries.count,gStitchMade.load(),
        gStitchMade.load()+gStitchFailed.load(),gCompilerLoaded];
@@ -983,7 +993,7 @@ index 56e6734..6773265 100755
    static std::atomic<int> told{0};
    if(told.fetch_add(1)<64)NBLOG(@"native-metal: render pipeline refused: %@",why);else noteProblem([@"render pipeline: " stringByAppendingString:why]);
    if(error)*error=nbError([@"render pipeline: " stringByAppendingString:why]);
-@@ -6285,6 +7000,7 @@ static uint64_t icbFlag(id d,const char *name,bool fallback) {
+@@ -6285,6 +7003,7 @@ static uint64_t icbFlag(id d,const char *name,bool fallback) {
   NmbDepthStencil *handle=nmb_depth_stencil_new(gDevice,&s);
   if(!handle){NBLOG(@"native-metal: depth/stencil state refused: %@",lastError());return nil;}
   NBDepthStencil *state=[NBDepthStencil new];state.handle=handle;
