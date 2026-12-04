@@ -7,7 +7,8 @@ atIndex:] (glResolveMultisampleFramebufferAPPLE; a 4x framebuffer shown through 
 call and only logged it ("NOT DONE here"): such an app's picture never reached its drawable. Now every GL pass keeps its
 colour attachments (with level and slice) on its encoder, a resolve named at its end is kept with them, and once the pass
 has ended (the render encoder's endEncoding) each is done on the same command buffer:
-- a copy (the blit encoder's copyFromTexture, the region both have) when the attachment has one sample and its rows need no
+- a copy (the blit encoder's copyFromTexture, the region both have) when the attachment has one sample, the target its format
+  (a CAEAGLLayer's drawable is BGRA8, a renderbuffer often RGBA8: then the draw below converts) and its rows need no
   mirroring: by default this plug-in makes every texture with one sample (NATIVE_METAL_SINGLE_SAMPLE; oneios-msaa=1 keeps
   the counts), so resolving such an attachment is copying its pixels;
 - a draw otherwise: one triangle over the whole target with a pipeline of the patch's own Metal source (compiled once per
@@ -38,7 +39,7 @@ Risk: GL processes only (the colour attachments are kept for passes 0015 marks a
 read in any other process). A failure is a resolve not done, as before, with its reason in the log.
 
 diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
-index 9566f13..4aba17f 100755
+index 9566f13..f0bf772 100755
 --- a/NativeBridgeMetalFrontend.mm
 +++ b/NativeBridgeMetalFrontend.mm
 @@ -3586,6 +3586,8 @@ static uint64_t encodeCommandOf(id object) {
@@ -95,7 +96,7 @@ index 9566f13..4aba17f 100755
   // one line for each kind of pass (the target's kind, what yInvert says, what is done), and the process's first eight passes
   static std::atomic<uint32_t> kinds{0};
   static std::atomic<int> first{0};
-@@ -6309,6 +6305,182 @@ uint64_t glProgramPassFacts(id encoder) {
+@@ -6309,6 +6305,185 @@ uint64_t glProgramPassFacts(id encoder) {
   if(!gGLPasses.load(std::memory_order_relaxed))return 0;
   return [(NSNumber *)objc_getAssociatedObject(encoder,&kGLPassKept) unsignedLongLongValue];
  }
@@ -105,7 +106,8 @@ index 9566f13..4aba17f 100755
 +// here, NativeMetal 0013) and no resolve texture, so the bridge was never told of one.
 +// OneiOS (NativeMetal 0017): the resolve is done once the pass has ended (glProgramAfterPass, called by the render encoder's
 +// endEncoding), on the same command buffer, from the pass's colour attachment at that index:
-+// - a copy (the blit encoder's copyFromTexture) where the attachment has one sample and nothing is mirrored: by default this
++// - a copy (the blit encoder's copyFromTexture) where the attachment has one sample, the target its format and nothing is
++//   mirrored: by default this
 +//   plug-in makes every texture with one sample (NATIVE_METAL_SINGLE_SAMPLE, oneios-msaa=1 to keep the counts), so the
 +//   "resolve" of a one-sample attachment is its pixels;
 +// - a draw otherwise: a triangle over the whole target with a pipeline of this file's own (oneiOSResolveSource, compiled
@@ -235,7 +237,9 @@ index 9566f13..4aba17f 100755
 + id<MTLTexture> source=r.source,destination=r.destination;
 + const NSUInteger sw=std::max<NSUInteger>(1,source.width>>r.sourceLevel),sh=std::max<NSUInteger>(1,source.height>>r.sourceLevel);
 + const NSUInteger dw=std::max<NSUInteger>(1,destination.width>>r.level),dh=std::max<NSUInteger>(1,destination.height>>r.level);
-+ if(!r.flip && source.sampleCount<=1) {
++ // a copy only between textures of one format (the blit copies bytes; a CAEAGLLayer's drawable is BGRA8, a renderbuffer often
++ // RGBA8: the draw converts, as Apple's resolve does)
++ if(!r.flip && source.sampleCount<=1 && source.pixelFormat==destination.pixelFormat) {
 +  id<MTLBlitCommandEncoder> blit=[(id<MTLCommandBuffer>)commandBuffer blitCommandEncoder];
 +  if(!blit){glProgramSayResolve(destination,r.inverted,@"NOT DONE: no blit encoder");return;}
 +  [blit copyFromTexture:source sourceSlice:r.sourceSlice sourceLevel:r.sourceLevel sourceOrigin:MTLOriginMake(0,0,0)

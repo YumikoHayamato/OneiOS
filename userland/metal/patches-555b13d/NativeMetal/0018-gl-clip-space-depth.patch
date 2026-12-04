@@ -39,7 +39,7 @@ Risk: GL processes only (Metal clients make no GL functions and no GL passes). A
 last build's, so its pipelines are translated once more (its own cache; the system's are untouched).
 
 diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
-index 4aba17f..866ee5a 100755
+index f0bf772..bf8d07b 100755
 --- a/NativeBridgeMetalFrontend.mm
 +++ b/NativeBridgeMetalFrontend.mm
 @@ -3661,6 +3661,7 @@ static uint64_t encodeCommandOf(id object) {
