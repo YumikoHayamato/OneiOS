@@ -26,11 +26,20 @@ must equal the app's, which `build.sh` builds into the engine. There is no netwo
    posix_spawn refuses with no crash report; the log says `modes of the .ipa: ...` when it changed any), re-signs
    every Mach-O, writes its CDHashes to `/private/var/oneios/trust-inbox/<bundle>.json`, places the bundle in
    `/private/var/ngpu/apps/<Name>.app`.
-2. Restart: the loader folds the inbox into the owner trust module of the boot Image
-   (`xnuloader-crosvm --trust-inbox DIR`); oneios-appreg copies the bundle into the view the kernel mounts over
-   `/Applications` (hosted 0091) and registers it. An arm64 (not arm64e) app runs as a non-platform process (kernel
-   patch 0093).
-3. `yumi-installerd finalize` (each boot) sets the same modes on the bundles of the apps already installed (ours and
+2. On a kernel with patch 0094 the engine loads those CDHashes into the running kernel and runs oneios-appreg at
+   once: the app is on the Home Screen with no restart. That trust ends when the guest stops. Without 0094 the app
+   runs from the next boot, and only if the boot Image was made with the inbox (`xnuloader-crosvm --trust-inbox DIR`,
+   DIR a copy of the guest's `/private/var/oneios/trust-inbox`). oneios-appreg copies the bundle into the view the
+   kernel mounts over `/Applications` (hosted 0091) and registers it. An arm64 (not arm64e) app runs as a
+   non-platform process (kernel patch 0093).
+3. `yumi-installerd finalize` (each boot) first **trusts the installed apps again**: the CDHashes of every app's
+   record (`yumi-installer/installed/<bundle>.plist`) and inbox file go into the running kernel as one owner module
+   (0094), with one line in `log/yumi-installer-finalize.log`: `trust at boot: N CDHash(es) of M installed app(s)
+   loaded into the running kernel`. The lists live on the Data volume, so a restart, a new image set or a new
+   `owner-trust.json` does not drop an installed app (before 2026-12-04 nothing did this: the Images were made with an
+   inbox copy of 2026-12-01, and after a restart every app installed since was refused at exec, `AMFI: ... is adhoc
+   signed` and `load code signature error 4` on the console, until it was installed again). A list file is read only
+   if it is root's and nobody else can write it; a refused one is named in the log. Then it sets the same modes on the bundles of the apps already installed (ours and
    oneios-appreg's two copies), with one line each in `log/yumi-installer-finalize.log`
    (`modes of PATH: executable NAME was 755; set now: ...`), and reports whether each pending app is visible yet.
 
@@ -60,6 +69,10 @@ enforcing), ... launching proc[vc: 1 pid: N]: /Applications/<Name>.app/<Name>, l
 seen in the sessions of 2026-12-02/03 had it), and the first exec of an arm64 app since its install also `OneiOS: arm64
 (non-arm64e) blob of the owner's trust cache run as non-platform`. So:
 
+- **`AMFI: '/Applications/<Name>.app/<Name>' is adhoc signed`, `unsuitable CT policy 0 ... rejecting signature`,
+  `proc N: load code signature error 4`, no crash report:** the kernel does not trust its CDHashes. Look for this
+  boot's `trust at boot:` line in `log/yumi-installer-finalize.log`: absent (finalize did not run, or an engine older
+  than 2026-12-04), `refused`, or a `not read` line that names the app's list file.
 - **Neither line, no crash report:** iOS never exec'd it. The spawn was refused before the kernel read the code
   (launchd, runningboardd, FrontBoard), or posix_spawn failed on the file (a mode without the execute bit: what
   `modes of ...` lines now fix). Discord 329.0 (run-v11, run-v17) and Subway Surfers (run-v10) showed exactly this.

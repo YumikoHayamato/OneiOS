@@ -15,7 +15,8 @@
 //
 //   yumi-installerd install FILE.ipa   unzip, thin to arm64e (fallback arm64), refuse an encrypted slice, re-sign
 //                                      ad hoc at 4 KiB in-process (sign.c), trust inbox, place the bundle, marker
-//   yumi-installerd finalize           at boot: report the pending installs (visible at /Applications or not)
+//   yumi-installerd finalize           at boot: trust the installed apps again (their CDHashes into the running
+//                                      kernel), their modes, report the pending installs
 //   yumi-installerd daemon             the app's channel (daemon.m)
 #ifndef ONEIOS_YUMI_INSTALLER_H
 #define ONEIOS_YUMI_INSTALLER_H
@@ -26,7 +27,10 @@
 #define YI_INSTALLED   YI_ROOT "/installed"     // <bundleid>.plist: what Yumi Installer installed (the app's list)
 
 // The trust inbox: one JSON per app, {"bundle_id":..., "cdhashes":[...hex...], "category":0}. The loader folds every
-// file here into the owner trust module of the next boot Image (xnuloader-crosvm --trust-inbox).
+// file here into the owner trust module of the next boot Image (xnuloader-crosvm --trust-inbox), when the Image is
+// made with this folder; whether it was or not, `finalize` loads these files and the records of YI_INSTALLED into the
+// running kernel at every boot (yi_trust_installed, kernel patch 0094), so an installed app outlives a restart and a
+// new image set.
 #define YI_TRUST_INBOX "/private/var/oneios/trust-inbox"
 
 // Where the signed bundle goes: the folder oneios-appreg reads at every boot (userland/apps). It copies each bundle
@@ -63,6 +67,7 @@ int yi_unregister_bundle(const char *app_path, char *err, int errsz);   // regis
 int yi_trust_now(NSArray<NSString *> *cdhashes);    // 0: trusted in the running kernel (patch 0094)
 void yi_record_install(NSString *bundle_id, NSDictionary *info, NSString *app_path, NSArray<NSString *> *cdhashes);
 #endif
+int yi_trust_installed(void);                  // at boot: every installed app's CDHashes into the running kernel again
 int yi_run_appreg(void);                       // 0: oneios-appreg ran and ended well
 int yi_list(int fd);                           // "app\tID\tNAME\tVERSION\tBYTES\tPATH" lines
 int yi_uninstall(const char *bundle_id);

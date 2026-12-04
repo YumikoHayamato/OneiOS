@@ -150,6 +150,7 @@ static int write_trust_inbox(NSString *bundle_id, NSArray<NSString *> *cdhashes_
   if (!json) { yi_log("trust inbox json: %s", err.localizedDescription.UTF8String); return -1; }
   NSString *path = [NSString stringWithFormat:@"%s/%@.json", YI_TRUST_INBOX, bundle_id];
   if (![json writeToFile:path atomically:YES]) { yi_log("cannot write %s", path.UTF8String); return -1; }
+  chmod(path.fileSystemRepresentation, 0644);   // root's alone to write: finalize trusts it again at every boot
   return 0;
 }
 
@@ -277,6 +278,8 @@ int yi_install(const char *ipa_path) {
 int yi_finalize(void) {
   @autoreleasepool {
     NSFileManager *fm = NSFileManager.defaultManager;
+    // First of all, before an icon can be tapped: the installed apps' CDHashes into this boot's kernel (manage.m).
+    yi_trust_installed();
     // The modes of the apps installed before fix_modes, in the three places their bundle is: ours and oneios-appreg's
     // two copies (the view over /Applications, the staged system apps). Only bundles Yumi Installer recorded.
     for (NSString *name in [fm contentsOfDirectoryAtPath:@(YI_INSTALLED) error:nil]) {
@@ -324,12 +327,13 @@ int yi_finalize(void) {
 static int usage(void) {
   fprintf(stderr,
     "usage: yumi-installerd install FILE.ipa   install a decrypted .ipa; it runs from the next guest boot\n"
-    "       yumi-installerd finalize           report the pending installs (run at boot)\n"
+    "       yumi-installerd finalize           trust the installed apps again, report the pending installs (run at boot)\n"
     "       yumi-installerd daemon             serve Yumi Installer (the app) on %s\n", YI_SOCKET);
   return 2;
 }
 
 int main(int argc, char **argv) {
+  umask(022);   // what root writes here (records, the trust inbox) nobody else may write: they become trust at boot
   if (argc < 2) return usage();
   if (!strcmp(argv[1], "install") && argc == 3) return yi_install(argv[2]);
   if (!strcmp(argv[1], "finalize") && argc == 2) return yi_finalize();
