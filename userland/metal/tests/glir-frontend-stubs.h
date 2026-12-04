@@ -9,6 +9,8 @@
 #include <cstdio>
 #include <cstdint>
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <unistd.h>
 typedef unsigned long NSUInteger; typedef long NSInteger; typedef signed char BOOL;
 #define YES ((BOOL)1)
 #define NO ((BOOL)0)
@@ -20,7 +22,7 @@ extern "C" { Class objc_getClass(const char *); Method class_getInstanceMethod(C
  typedef unsigned int CC_LONG; unsigned char *CC_SHA256(const void *,CC_LONG,unsigned char *); }
 #define CC_SHA256_DIGEST_LENGTH 32
 __attribute__((objc_root_class)) @interface NSObject
-+ (instancetype)new; + (instancetype)alloc; - (instancetype)init;
++ (instancetype)new; + (instancetype)alloc; - (instancetype)init; + (Class)class; - (BOOL)isKindOfClass:(Class)c;
 @end
 @class NSError;
 typedef NSUInteger NSStringEncoding; enum {NSUTF8StringEncoding=4,NSISOLatin1StringEncoding=5};
@@ -32,11 +34,28 @@ typedef NSUInteger NSStringEncoding; enum {NSUTF8StringEncoding=4,NSISOLatin1Str
 - (NSString *)substringToIndex:(NSUInteger)i; @property(readonly) NSUInteger length; @property(readonly) const char *UTF8String;
 - (BOOL)writeToFile:(NSString *)p atomically:(BOOL)a encoding:(NSStringEncoding)e error:(NSError **)error;
 @end
+@class NSData;
+@interface NSString (More)
+- (NSData *)dataUsingEncoding:(NSStringEncoding)e; @property(readonly) const char *fileSystemRepresentation;
+@end
+@interface NSNumber : NSObject
++ (NSNumber *)numberWithInt:(int)v;
+@end
+@interface NSDictionary<K,V> : NSObject
++ (instancetype)dictionaryWithObjects:(const id [])o forKeys:(const id [])k count:(NSUInteger)c;
+- (V)objectForKeyedSubscript:(K)key;
+@end
+@interface NSMutableDictionary<K,V> : NSDictionary<K,V>
++ (instancetype)dictionaryWithObject:(V)o forKey:(K)k; - (void)setObject:(V)o forKeyedSubscript:(K)key;
+@end
+enum {OBJC_ASSOCIATION_RETAIN=01401};
+extern "C" { id objc_getAssociatedObject(id,const void *); void objc_setAssociatedObject(id,const void *,id,unsigned long); }
 @interface NSData : NSObject
 + (instancetype)dataWithBytes:(const void *)b length:(NSUInteger)l; @property(readonly) const void *bytes; @property(readonly) NSUInteger length;
 - (BOOL)writeToFile:(NSString *)p atomically:(BOOL)a;
 @end
 @interface NSArray<T> : NSObject
++ (instancetype)arrayWithObjects:(const T [])o count:(NSUInteger)c;
 - (NSUInteger)countByEnumeratingWithState:(void *)s objects:(id __unsafe_unretained [])o count:(NSUInteger)c;
 @end
 @interface NSFileManager : NSObject
@@ -46,6 +65,9 @@ typedef NSUInteger NSStringEncoding; enum {NSUTF8StringEncoding=4,NSISOLatin1Str
 extern "C" NSString *NSTemporaryDirectory(void);
 typedef enum : NSUInteger {MTLFunctionTypeVertex=1,MTLFunctionTypeFragment=2} MTLFunctionType;
 @protocol MTLFunction @end
+@interface MTLRenderPipelineDescriptor : NSObject
+@property(readonly) id<MTLFunction> vertexFunction,fragmentFunction;
+@end
 @protocol MTLLibrary
 - (NSArray<NSString *> *)functionNames;
 - (id<MTLFunction>)newFunctionWithName:(NSString *)name;

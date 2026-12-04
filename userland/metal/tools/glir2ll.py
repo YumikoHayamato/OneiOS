@@ -31,7 +31,7 @@ the build machine:
 
 The operations two real programs use (GL Probe's triangle) are checked against what metal2vulkan compiles; the ones no
 dump has shown yet are read by their operand layout (taken from the system's readers) and written as the matching LLVM
-instruction, except PackVector/UnpackVector and the debug-info ones, which stop the script.
+instruction, except PackVector/UnpackVector, which stop the script; the debug-info ones write nothing.
 """
 import struct
 import sys
@@ -164,16 +164,23 @@ def strip_length(data):
 
 RESPELLED = ((b'OpenGL ES GLSL', b'Metal'), (b'OpenGL GLSL', b'Metal'),
              (b'air.compile.native_double_disable', b'air.compile.denorms_disable'))
+# Functions the converter calls by a name the translator does not know, as the start of a CallFunction's name (the
+# operation's byte, 0x6c, then the name): air.mad (a * b + c, what a matrix times a vector is made of) is Metal's air.fma;
+# air.mod (GLSL's mod, x - y * floor(x / y)) becomes air.fmod, which is the same for x >= 0 and differs in sign below.
+RESPELLED_CALLS = ((b'air.mad.', b'air.fma.'), (b'air.mod.', b'air.fmod.'))
 
 
 def respell(data):
-    """The stream as the plug-in hands it to the system's converter (NativeMetal 0015, glProgramRespelled): two metadata
-    strings metal2vulkan's reader of AIR refuses, respelled as ones it takes. A metadata string is the byte 0x1c, the text
-    and a NUL; nothing in the stream holds a byte offset, so a string may change its length."""
+    """The stream as the plug-in hands it to the system's converter (NativeMetal 0015, glProgramRespelled): the metadata
+    strings metal2vulkan's reader of AIR refuses and the functions its lowering does not know, respelled as ones it takes.
+    A metadata string is the byte 0x1c, the text and a NUL; nothing in the stream holds a byte offset, so a string may
+    change its length."""
     data = strip_length(data)
     head, body = data[:28], data[28:]
     for old, new in RESPELLED:
         body = body.replace(b'\x1c' + old + b'\0', b'\x1c' + new + b'\0')
+    for old, new in RESPELLED_CALLS:
+        body = body.replace(b'\x6c' + old, b'\x6c' + new)
     return head + body
 
 
@@ -580,6 +587,10 @@ def to_ll(module):
                     values.append(None)
                 else:
                     result(types[o[1]], call)
+            elif name in ('SetCurrentLine', 'ClearCurrentLine', 'DIDelete', 'DICompileUnit', 'DIFile', 'DISubProgram'):
+                pass                                                         # debug locations: nothing in the text
+            elif name == 'DICreate':
+                values.append(None)
             else:
                 raise GLIRError('not written as LLVM text yet')
         except GLIRError as error:

@@ -137,6 +137,9 @@ def merged(vertex_ll, fragment_ll):
     shift = 1 + max(int(n) for n in re.findall(r'^!(\d+) = ', vertex_ll, re.M))
     vertex, fragment = vertex_ll.splitlines(), fragment_ll.splitlines()
     out = [line for line in vertex if not line.startswith('!')]
+    # the fragment module's named types and declarations the vertex module lacks
+    out += [line for line in fragment if line.startswith(('declare ', '%')) and ' = type ' in line + ' = type ' * line.startswith('declare ')
+            and line not in vertex]
     out += [line.replace('@"#main"', '@"#fmain"') for line in fragment
             if line.startswith(('define', '  ', '}')) or (line.endswith(':') and not line.startswith(';'))]
     out += [''] + [line for line in vertex if line.startswith('!')]

@@ -26,6 +26,22 @@ passes; unrespelled, the translator refuses them at air.language_version and the
 NOT checked: the Objective-C++ here was never compiled with the real SDK before its CI (only against stand-in headers),
 and the converter's and the writer's calls were read from the shared cache (24A446), not run; the check above assembled
 the modules with llvm-as, so the AIR writer's own bitcode of a GL module has not been through the translator yet.
+Second round (run-gl1c, 2026-12-04, the first run on the phone: every program converted, GL Probe's triangle, texture and
+discard programs drawn right, Delta shows games):
+(1) the program with a mat4 uniform drew nothing, and so did Geometry Dash and Hill Climb Racing: the converter makes a
+matrix times a vector of air.mad.<type> (a * b + c), which the translator does not know (UnknownIntrinsic at the
+pipeline). Respelled in the stream as Metal's air.fma; air.mod (GLSL's mod), unknown too, as air.fmod (equal for
+x / y >= 0, of the other sign below). GL Probe's three program pairs of that run compile with the stack's translator.
+(2) a pipeline the runtime refuses whose functions are GL programs is logged with its reason and both programs are
+written out (the first sixteen); every line about GL programs also goes to <the app's tmp>/oneios-gl/programs.log,
+because an app's os_log lines did not reach the guest's log files.
+(3) the encoder answers setViewportTransformEnabled:, setAlphaTestReferenceValue: and setPrimitiveRestartEnabled: (no-ops:
+the transform is always on, no pipeline has ES 1's alpha test, the restart index stays on as in Metal: the bridge
+exports no call for it).
+(4) Delta's picture is upside down (a pure vertical flip). Not explained yet: the renderer sets a negative viewport
+height for GL's own row order and a positive one for a drawable it was told to draw inverted, and the runtime honours
+both. A GL app's first viewports are now logged with the kind of target they are set on, and oneios-gl-flip=1
+(ONEIOS_GL_FLIP=1, an experiment, OFF without it) mirrors what a GL app draws into textures over IOSurfaces.
 Switch: oneios-gl-programs=0 (ONEIOS_GL_PROGRAMS=0) leaves the functions Apple's, as before the patch. oneios-gl-dump=1
 (ONEIOS_GL_DUMP=1), a diagnostic: every program's IR, module text and AIR are written to the process's temporary directory
 (oneios-gl/<digest>.glir, .ll, .air); the first eight programs the bridge refuses are written without it.
@@ -38,10 +54,61 @@ the program is written out. Removable: yes (ONEIOS_METAL_SKIP=opengl-es-programs
 be of any use: without 0013 no GL context is made).
 
 diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
-index 56e6734..8c142b9 100755
+index 56e6734..7b0b099 100755
 --- a/NativeBridgeMetalFrontend.mm
 +++ b/NativeBridgeMetalFrontend.mm
-@@ -5573,6 +5573,232 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
+@@ -3610,7 +3610,21 @@ static uint64_t encodeCommandOf(id object) {
+  if(gDrawStats)[self noteState:kDSDepth key:0 object:(__bridge const void *)state value:0];
+  ENCODE([self check:nmb_render_set_depth_stencil(self.handle,state?[(NBDepthStencil *)state handle]:nullptr) what:"setDepthStencilState"]);
+ }
++// OneiOS (OpenGL ES): three more calls AppleMetalGLRenderer makes on every pass, answered here instead of by the missing-call
++// path. setViewportTransformEnabled: is sent YES unless GL's feedback state is set (the renderer's setRenderViewport), and
++// the transform is always on here; setAlphaTestReferenceValue: is ES 1's alpha test, which no pipeline here has;
++// setPrimitiveRestartEnabled: NO would turn off the restart index in strips, which stays on as in Metal (the bridge exports
++// no call for it): only an app that draws the index 0xFFFF / 0xFFFFFFFF as a vertex differs.
++- (void)setViewportTransformEnabled:(BOOL)enabled {(void)enabled;}
++- (void)setAlphaTestReferenceValue:(float)value {(void)value;}
++- (void)setPrimitiveRestartEnabled:(BOOL)enabled {(void)enabled;}
+ - (void)setViewport:(MTLViewport)v {
++ {// OneiOS (OpenGL ES programs): a GL app's first viewports are logged, and mirrored with oneios-gl-flip=1 (glProgramFlips)
++  void glProgramViewport(double,double,uint32_t,uint32_t,bool);bool glProgramFlips(bool);
++  const bool surface=(self.passKey>>18)&1;
++  glProgramViewport(v.originY,v.height,_targetW,_targetH,surface);
++  if(_targetH && glProgramFlips(surface)){v.originY=(double)_targetH-v.originY;v.height=-v.height;}
++ }
+  const std::array<double,6> values={v.originX,v.originY,v.width,v.height,v.znear,v.zfar};
+  if(dumpMaybe(self.commandBuffer) && dumpShown(self.dumpDraws+1))dumpLine(self.commandBuffer,[NSString stringWithFormat:@"pass %u viewport %g,%g %gx%g depth %g..%g",self.commandBuffer.dumpPasses,
+                                                  v.originX,v.originY,v.width,v.height,v.znear,v.zfar]);
+@@ -3631,6 +3645,13 @@ static uint64_t encodeCommandOf(id object) {
+  ENCODE([self check:nmb_render_set_scissors(self.handle,values.data(),count) what:"setScissorRects"]);
+ }
+ - (void)setScissorRect:(MTLScissorRect)r {
++ {// OneiOS (OpenGL ES programs): mirrored with the viewport (oneios-gl-flip=1)
++  bool glProgramFlips(bool);
++  if(_targetH && glProgramFlips((self.passKey>>18)&1)) {
++   const NSUInteger bottom=std::min<NSUInteger>(r.y+r.height,_targetH);
++   r.height=bottom-std::min<NSUInteger>(r.y,bottom);r.y=_targetH-bottom;
++  }
++ }
+  const std::array<uint64_t,4> values={r.x,r.y,r.width,r.height};
+  [self noteScissor:&r count:1];
+  if(dumpMaybe(self.commandBuffer) && dumpShown(self.dumpDraws+1))dumpLine(self.commandBuffer,[NSString stringWithFormat:@"pass %u scissor %lu,%lu %lux%lu",self.commandBuffer.dumpPasses,
+@@ -3646,7 +3667,13 @@ static uint64_t encodeCommandOf(id object) {
+  if(gDrawStats)[self noteState:kDSOther key:UINT32_MAX object:nullptr value:0];ENCODE([self check:nmb_render_set_raster(self.handle,cull.unsignedLongLongValue,winding.unsignedLongLongValue,fill.unsignedLongLongValue) what:"raster state"]);
+ }
+ - (void)setCullMode:(MTLCullMode)m {objc_setAssociatedObject(self,"cull",@(m),OBJC_ASSOCIATION_RETAIN);[self raster];}
+-- (void)setFrontFacingWinding:(MTLWinding)w {objc_setAssociatedObject(self,"winding",@(w),OBJC_ASSOCIATION_RETAIN);[self raster];}
++- (void)setFrontFacingWinding:(MTLWinding)w {
++ {// OneiOS (OpenGL ES programs): a mirrored picture's triangles wind the other way (oneios-gl-flip=1)
++  bool glProgramFlips(bool);
++  if(_targetH && glProgramFlips((self.passKey>>18)&1))w=w==MTLWindingClockwise?MTLWindingCounterClockwise:MTLWindingClockwise;
++ }
++ objc_setAssociatedObject(self,"winding",@(w),OBJC_ASSOCIATION_RETAIN);[self raster];
++}
+ - (void)setTriangleFillMode:(MTLTriangleFillMode)f {objc_setAssociatedObject(self,"fill",@(f),OBJC_ASSOCIATION_RETAIN);[self raster];}
+ - (void)setDepthBias:(float)bias slopeScale:(float)slope clamp:(float)clamp {
+  if(gDrawStats)[self noteState:kDSOther key:UINT32_MAX object:nullptr value:0];ENCODE([self check:nmb_render_set_depth_bias(self.handle,bias,slope,clamp) what:"setDepthBias"]);
+@@ -5573,6 +5600,306 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
  @protocol NBOriginalStitching
  - (NSString *)newDagStringWithGraphs:(NSArray<MTLFunctionStitchingGraph *> *)graphs;
  @end
@@ -127,6 +194,12 @@ index 56e6734..8c142b9 100755
 +//       2.3 the fragment ends there, from 2.3 it goes on as a helper; in both it writes nothing, which is GLSL's discard)
 +//   "air.compile.native_double_disable" -> "air.compile.denorms_disable": an option the module states anyway (a repeated
 +//       option states nothing new); GLSL ES has no double
++// and two functions the converter calls that the translator does not know (a call is the byte 0x6c and the function's name):
++//   "air.mad." -> "air.fma.": a * b + c, what the converter makes a matrix times a vector of (run-gl1c, GL Probe v11: the
++//       program with a mat4 uniform was refused, UnknownIntrinsic air.mad.v4f32, and drew nothing; so did every game that
++//       multiplies its vertices by a matrix); Metal's fma is the same value rounded once
++//   "air.mod." -> "air.fmod.": GLSL's mod is x - y * floor(x / y), Metal's fmod x - y * trunc(x / y): equal for x / y >= 0,
++//       of the other sign below (a shader that wraps a negative coordinate with mod differs there; without it, it is refused)
 +static std::string glProgramRespelled(const uint8_t *bytes,size_t length) {
 + std::string stream((const char *)bytes,length);
 + static const char *const spelled[][2]={
@@ -134,6 +207,12 @@ index 56e6734..8c142b9 100755
 + for(const auto &pair:spelled) {
 +  std::string from(1,'\x1c'),to(1,'\x1c');
 +  from+=pair[0];from.push_back('\0');to+=pair[1];to.push_back('\0');
++  for(size_t at=stream.find(from,28);at!=std::string::npos;at=stream.find(from,at+to.size()))stream.replace(at,from.size(),to);
++ }
++ static const char *const called[][2]={{"air.mad.","air.fma."},{"air.mod.","air.fmod."}};
++ for(const auto &pair:called) {
++  std::string from(1,'\x6c'),to(1,'\x6c');
++  from+=pair[0];to+=pair[1];
 +  for(size_t at=stream.find(from,28);at!=std::string::npos;at=stream.find(from,at+to.size()))stream.replace(at,from.size(),to);
 + }
 + return stream;
@@ -184,6 +263,25 @@ index 56e6734..8c142b9 100755
 + *failure=why;
 + return air;
 +}
++// What happens to GL programs, where it can be read after a session: <the process's temporary directory>/oneios-gl/programs.log
++// (an app's os_log lines did not reach the guest's log files in run-gl1c). Each caller bounds its own lines.
++void glProgramNote(NSString *line) {
++ NBLOG(@"native-metal: GL: %@",line);
++ static int file=-2;
++ static std::mutex lock;
++ std::lock_guard<std::mutex> guard(lock);
++ if(file==-2) {
++  NSString *directory=[NSTemporaryDirectory() stringByAppendingPathComponent:@"oneios-gl"];
++  [[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil];
++  file=open([directory stringByAppendingPathComponent:@"programs.log"].fileSystemRepresentation,O_WRONLY|O_CREAT|O_APPEND,0644);
++ }
++ if(file<0)return;
++ NSData *bytes=[[NSString stringWithFormat:@"%.3f %d %@\n",(double)nowUs()/1e6,getpid(),line] dataUsingEncoding:NSUTF8StringEncoding];
++ (void)!write(file,bytes.bytes,bytes.length);
++}
++// How many GL programs this process has had made here: what tells a GL app from every other client of the plug-in.
++static std::atomic<uint32_t> gGLPrograms{0};
++static const char kGLProgramKept=0;   // its address: the key a function keeps its program under
 +static void glProgramDump(NSString *name,NSData *ir,NSString *text,NSData *air) {
 + NSString *directory=[NSTemporaryDirectory() stringByAppendingPathComponent:@"oneios-gl"];
 + [[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil];
@@ -192,7 +290,43 @@ index 56e6734..8c142b9 100755
 + if(text)[text writeToFile:[base stringByAppendingString:@".ll"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
 + if(air)[air writeToFile:[base stringByAppendingString:@".air"] atomically:YES];
 + static std::atomic<int> told{0};
-+ if(told.fetch_add(1)<4)NBLOG(@"native-metal: GL programs: written %@.glir%s%s",base,text?", .ll":"",air?", .air":"");
++ if(told.fetch_add(1)<24)glProgramNote([NSString stringWithFormat:@"written %@.glir%s%s",base,text?", .ll":"",air?", .air":""]);
++}
++// A render pipeline the runtime refused whose functions are GL programs (the translator took the AIR as a library and then
++// could not lower it: a function or a form it does not know): the reason in the log, and both programs written out (the
++// first sixteen such pipelines; each function keeps its IR, module text and AIR for this, the first 512 programs).
++void glProgramPipelineRefused(MTLRenderPipelineDescriptor *d,NSString *why) {
++ NSDictionary *vertex=[(id)d.vertexFunction isKindOfClass:[NBFunction class]]?objc_getAssociatedObject(d.vertexFunction,&kGLProgramKept):nil;
++ NSDictionary *fragment=[(id)d.fragmentFunction isKindOfClass:[NBFunction class]]?objc_getAssociatedObject(d.fragmentFunction,&kGLProgramKept):nil;
++ if(!vertex && !fragment)return;
++ static std::atomic<int> told{0};
++ const int n=told.fetch_add(1);
++ if(n<64)glProgramNote([NSString stringWithFormat:@"pipeline refused (vertex %@, fragment %@): %@",vertex[@"name"]?:@"-",fragment[@"name"]?:@"-",why]);
++ if(n<16)for(NSDictionary *program in @[vertex?:@{},fragment?:@{}])
++  if(program[@"name"])glProgramDump(program[@"name"],program[@"ir"],program[@"text"],program[@"air"]);
++}
++// The first viewports a GL app sets, with what they are set on: the sign of the height says which way up the renderer draws
++// into that target (GL's rows from the bottom: a negative height; a drawable it was told to draw inverted: a positive one),
++// which is what a picture that comes out upside down is decided by (Delta, run-gl1c).
++// ONEIOS_GL_FLIP=1 (the boot argument oneios-gl-flip=1), an experiment, OFF without it: in a GL app, what is drawn into a
++// texture over an IOSurface (a CAEAGLLayer's or GLKView's drawable among them) is mirrored top to bottom: the viewport and
++// the scissor rectangle about the target's height, and the winding the other way, so the same faces are culled. A read
++// back of such a target (glReadPixels) is then mirrored too.
++bool glProgramFlips(bool surface) {
++ static const bool on=[]{const char *v=getenv("ONEIOS_GL_FLIP");return v && !strcmp(v,"1");}();
++ return on && surface && gGLPrograms.load(std::memory_order_relaxed)!=0;
++}
++void glProgramViewport(double y,double height,uint32_t targetWidth,uint32_t targetHeight,bool surface) {
++ if(!gGLPrograms.load(std::memory_order_relaxed))return;
++ static std::atomic<int> told{0};
++ // one line for each kind (the target's kind and the height's sign), then the first few of all
++ static std::atomic<uint32_t> kinds{0};
++ const uint32_t kind=1u<<((surface?2:0)|(height<0?1:0));
++ const bool fresh=!(kinds.fetch_or(kind)&kind);
++ if(!fresh && told.load()>=12)return;
++ told++;
++ glProgramNote([NSString stringWithFormat:@"viewport y %g height %g on a %ux%u target %s%s",y,height,targetWidth,targetHeight,
++                surface?"over an IOSurface":"of its own",glProgramFlips(surface)?" (mirrored: oneios-gl-flip=1)":""]);
 +}
 +// The function of a GL IR as the device is given it (`ir`: a u32 length, then the bytes); nil where it is not made here.
 +static id<MTLFunction> glProgramFunction(const void *ir,NSUInteger type) {
@@ -245,19 +379,26 @@ index 56e6734..8c142b9 100755
 + }
 + if(!function) {
 +  const int n=refused.fetch_add(1);
-+  if(n<32)NBLOG(@"native-metal: GL program %s (type %lu, %u IR bytes): %@; left to Metal, whose function no pipeline here takes",name,(unsigned long)type,length,failure);
++  if(n<32)glProgramNote([NSString stringWithFormat:@"program %s (type %lu, %u IR bytes): %@; left to Metal, whose function no pipeline here takes",name,(unsigned long)type,length,failure]);
 +  noteProblem([NSString stringWithFormat:@"GL program: %@",[failure substringToIndex:MIN(failure.length,(NSUInteger)120)]]);
 +  if(dumpAll || n<8)glProgramDump(@(name),[NSData dataWithBytes:ir length:(NSUInteger)length+4],text,air);
 +  return nil;
++ }
++ if(gGLPrograms.fetch_add(1)<512) {
++  NSMutableDictionary *kept=[NSMutableDictionary dictionaryWithObject:@(name) forKey:@"name"];
++  kept[@"ir"]=[NSData dataWithBytes:ir length:(NSUInteger)length+4];
++  if(text)kept[@"text"]=text;
++  if(air)kept[@"air"]=air;
++  objc_setAssociatedObject(function,&kGLProgramKept,kept,OBJC_ASSOCIATION_RETAIN);
 + }
 + // _MTLFunction's bitCodeHash as Metal's own GL functions have it, the SHA-256 of the length and the bytes: the renderer's
 + // function cache (GLRFunctionCache) is keyed by it, so one program linked twice is one function and one pipeline there.
 + function.bitCodeHashData=[NSData dataWithBytes:digest length:sizeof digest];
 + if(dumpAll)glProgramDump(@(name),[NSData dataWithBytes:ir length:(NSUInteger)length+4],text,air);
 + if(told.fetch_add(1)<8)
-+  NBLOG(@"native-metal: GL program %s: %@ function %@ from %u IR bytes (tag %u), %lu bytes of %s, %llu us",name,
++  glProgramNote([NSString stringWithFormat:@"program %s: %@ function %@ from %u IR bytes (tag %u), %lu bytes of %s, %llu us",name,
 +        function.functionType==MTLFunctionTypeVertex?@"vertex":function.functionType==MTLFunctionTypeFragment?@"fragment":@"other",
-+        function.name,length,tag,(unsigned long)air.length,written,(unsigned long long)(nowUs()-began));
++        function.name,length,tag,(unsigned long)air.length,written,(unsigned long long)(nowUs()-began)]);
 + return (id<MTLFunction>)function;
 +}
 +// _MTLDevice's own answer to one of the four GL IR selectors (the bytes kept for Apple's compiler service), for an IR not made here.
@@ -274,7 +415,7 @@ index 56e6734..8c142b9 100755
  @interface NBDeviceMethods : NSObject
  @end
  static void fillBaseLimits(id device);
-@@ -5930,6 +6156,25 @@ static void reportUnreadableLibrary(NSString *path) {
+@@ -5930,6 +6257,25 @@ static void reportUnreadableLibrary(NSString *path) {
    if(handler)handler(library,error);
   });
  }
@@ -300,3 +441,12 @@ index 56e6734..8c142b9 100755
  // Function stitching (Core Image makes its kernels so: a DAG of ci_stdlib_stitchable's functions with builtin and buffer nodes) is the
  // front end's request 14, as Metal's own MTLLibraryBuilder writes it: u32 fourcc tags, 'dag ' and the graphs' DAG text NUL-terminated,
  // 'numf' and the u32 count of functions, then for each function 'bitc', the u32 size and its wrapped bitcode. The reply is a metallib
+@@ -6139,6 +6485,8 @@ static void computeRefused(id<MTLFunction> function,NSString *why) {
+       (unsigned long)d.fragmentLinkedFunctions.functions.count,(unsigned long)d.fragmentLinkedFunctions.privateFunctions.count,
+       [names componentsJoinedByString:@","],(unsigned long)d.fragmentPreloadedLibraries.count,gStitchMade.load(),
+       gStitchMade.load()+gStitchFailed.load(),gCompilerLoaded];
++  void glProgramPipelineRefused(MTLRenderPipelineDescriptor *,NSString *);   // OneiOS (OpenGL ES programs): logged and written out
++  glProgramPipelineRefused(d,why);
+   static std::atomic<int> told{0};
+   if(told.fetch_add(1)<64)NBLOG(@"native-metal: render pipeline refused: %@",why);else noteProblem([@"render pipeline: " stringByAppendingString:why]);
+   if(error)*error=nbError([@"render pipeline: " stringByAppendingString:why]);
