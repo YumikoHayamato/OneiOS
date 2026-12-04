@@ -16,7 +16,8 @@ card "droidvm encoder": the host's `encoderDevice()` finds it by that word and l
 what was encoded. **Not run anywhere**: neither crosvm's encoder nor the tile path has met this host on a device (QEMU has no
 virtio-media device). The first session must show crosvm.log's encoder helper and a codec created (`c2.qti.avc.encoder` or
 `.hevc.encoder`) at the first recording, `encs` answered with two encoders in the session lines, `ONEIOS CODEC: encoder
-pictures copied` growing while recording, and no chronod loop of `+enc ests einv -enc`.
+pictures copied` growing while recording, and no endless `ests` from chronod in the message lines (`message N:
+chronod[PID] 'ests'`; upstream saw `+enc ests einv -enc` about three times a second before its tile edits).
 
 The whole path and its route: `docs/hardware.md`, section 7g. The hosted encoder's host side (xnuhost's virtio-media
 device and the MediaCodec helper) is `runtime/bridges/encoder`; the hosted kernel of this tree does not build this archive.
