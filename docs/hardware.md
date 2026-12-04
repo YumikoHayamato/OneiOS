@@ -1303,8 +1303,8 @@ Next boot's log (kernel lines):
 DroidVMAudio: published Speaker=1 Mic=1 Actuator=1 as IOAudio2Devices (UIDs Speaker, Mic, Actuator x1; ...)
 ONEIOS HAPTIC: Actuator audio device published (UID "Actuator", mono 48 kHz S16)
 ONEIOS HAPTIC UI: on: /product/haptics closed-loop = 1 (... -> VirtualAudioDevice_Actuator -> the Actuator IOAudio2Device -> the host's actuator)
-ONEIOS HAPTIC: Actuator: I/O started by audiomxd (start 1)          (at the first haptic)
-ONEIOS HAPTIC: play 1: 20 ms, intensity N of 1000, 0 Hz (resonance)   (each tap; the first 24 are logged)
+ONEIOS HAPTIC: Actuator: I/O started by audiomxd (start 1)          (at the first haptic; since 2026-12-04 ", at <time>" follows)
+ONEIOS HAPTIC: play 1: 20 ms, intensity N of 1000, 0 Hz (resonance)   (each tap; since 2026-12-04 every one, with ", at <time>; <source>": the motor log below)
 ONEIOS HAPTIC: Actuator: I/O stopped: N periods, N loud, N requests to the motor so far
 ```
 In iOS's log: no `Haptics: unsupported` from `_UIKBFeedbackGenerator`. If the device is published and no `I/O
@@ -1393,9 +1393,29 @@ now counts (2026-11-13: host-tested; the hosted kernel built on the Linux PC (`H
 | Layer | Line | Says |
 |---|---|---|
 | Actuator's user clients (DroidVMAudio.cpp as staged) | `ONEIOS HAPTIC: Actuator: user client N opened by audiomxd`, `... asks for N channels at R Hz (the device: 1 at 48000 Hz: the same\|differs, refused ...)`, `... selector N refused`, `... maps memory type 0x...` (the first 24) | whether VirtualAudio opened the device at all, and whether it refused our format |
-| The device's I/O | `ONEIOS HAPTIC: Actuator: I/O started by audiomxd (start N)` and `I/O stopped: ...` (as before) | whether a VAD ran I/O |
+| The device's I/O | `ONEIOS HAPTIC: Actuator: I/O started by audiomxd (start N)` and `I/O stopped: ...` (as before; since 2026-12-04 every one, with its time, and `Actuator: StopIO N by X, at ...`) | whether a VAD ran I/O |
 | The samples | `ONEIOS HAPTIC: counters: Actuator N opens (N closed, last by X), N selectors (N StartIO, N StopIO, N refused, N formats asked, last S), N maps; N periods (N ms), N with samples, N loud, peak P of 32768` and `ONEIOS HAPTIC: counters: N requests to the motor \| vibrator service N requests \| /dev/oneios-haptic N frames \| bridge N vib + N stop + N impacts sent, N failed, N with no host actuator` (every 30 s while a figure moved; `oneios_haptic_report=0` leaves it out; two lines since take17: as one it passed the console's 255 bytes, so take16's log has it cut there, without its bridge part and with the next line begun in it) | whether samples reached the ring (`with samples`), were loud enough (`loud`, above 256), became requests and went over the bridge |
 | xnuhost's bridge | `haptics: effect N played on /dev/input/eventN: N ms, period N ms, level N (intensity N, N Hz asked)` (the first 8, then 16, 32, 64, ...), `haptics: counters: N requests from the guest (N vibrate, N stop; N replaced before they started), N effects played, N stopped, N failed on ...` (at 16, 32, ... and at the end) | whether the requests arrived and the force-feedback device took them |
+
+**Vibrations nobody asked for (2026-12-04, run-gl4c and run-gl5 of the native VM; not solved, now logged).** The
+owner feels short vibrations while the phone lies idle (home screen, a web page), keyboard haptics off. What the two
+console logs show [V]: every one is a burst of 2 or 3 requests (15 to 20 ms of loud Actuator samples, peak 0.49 to
+0.66 of full scale), written by audiomxd into the Actuator's ring like any tap; the engine erases each period after it
+is read, so nothing old is played twice. In run-gl4c three such bursts came about 10 s apart with no touch for 20 s
+and more, the Actuator's StopIO right after the third; two more 10 s apart with the speaker running, StopIO after the
+second. But taps right after a touch have the same shape (run-gl4c 13:33:28, 13:41:11, 13:45:43; run-gl5 14:27:59),
+one of them followed by a StopIO too, and a game got the same bursts every 20 to 35 s. So the kernel cannot tell them
+apart by their samples, and most come too long before the StopIO to be held back for it. **Not known: which iOS
+client asks for them** (the kernel sees only audiomxd; the guest's oslog capture had no audiomxd lines).
+What `drivers/haptics` does since: the motor log. Every request is a line with the UTC time and the uptime,
+`ONEIOS HAPTIC: play N: 20 ms, intensity I of 1000, F Hz, at 13:20:14.512 UTC up 846512 ms; Actuator run 5 ms peak P
+mean M, I/O 2 +153210 ms by audiomxd` (no cap; at most 20 lines a second, then `N more lines not printed`), each
+burst when it is over (`Actuator: burst N over, at ...: it began N ms before, N ms loud, peak P, N requests`), each
+StartIO and StopIO with its caller and time, and at a StopIO `the last request N ms before it, its burst began N ms
+before it`. Switches: `oneios_haptic_log=0` (the first 24 lines, as before), `=2` (also every 10th sample of each loud
+period, `ONEIOS HAPTIC: samples ...`); `oneios_haptic_hold=MS` (default 0, at most 40) keeps a run's first request
+back for MS ms and drops it when the StopIO comes meanwhile (`ONEIOS HAPTIC: dropped at StopIO ...`): a test switch,
+every tap is late by MS (host-tested in `drivers/haptics/test_actuator.c`; not on the phone).
 
 **The power key (fault 2) and this fault** [V for what is read; I where marked]: backboardd's
 `BKButtonHapticsController` is made in every boot, by backboardd's start-up step `ButtonHaptics` right after `HID
