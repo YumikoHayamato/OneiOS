@@ -583,8 +583,9 @@ static void probe_programs(void) {
 // v12: Core Image into a GLKView, the way Delta draws its game picture (CIContext over the EAGLContext, drawImage:inRect:
 // fromRect: in the view's draw call), which came out upside down on the phone (run-gl1c). The image is red in its top half and
 // blue in its bottom half. Read back in GL's rows (row 0 at the bottom) the top is red; ON SCREEN THE RED HALF MUST BE ON TOP.
-// RIGHT here with blue on top on screen: the picture is turned over after GL (the layer's presentation). WRONG here: inside
-// Core Image's GL drawing (its programs are GL IRs too; its viewports are in oneios-gl/programs.log below).
+// The plug-in now mirrors the renderer's passes that ask to be drawn inverted (yInvert, NativeMetal 0015: the drawable's).
+// RIGHT here with blue on top on screen: the drawable's rows are still the wrong way (see "pass on ..." in programs.log
+// below). WRONG here with red on top on screen: Core Image places its picture by gl_FragCoord, which the mirroring leaves.
 @interface CIProbe : NSObject <GLKViewDelegate>
 @property(nonatomic, strong) CIContext *ci;
 @property(nonatomic, strong) CIImage *image;
