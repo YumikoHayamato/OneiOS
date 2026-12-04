@@ -644,7 +644,6 @@ static void tick(void) {
 #include <dlfcn.h>
 #include <os/log.h>
 #include <mach/mach.h>
-#include <mach/mach_vm.h>
 
 // ActivityStreamSPI.h's constants (see the head of this file)
 #define STREAM_DEBUG 0x00000020u
@@ -704,8 +703,8 @@ _Static_assert(offsetof(struct os_entry, u) == 56, "os_activity_stream_entry_s u
 static const char *readable(const char *p) {
   if (!p || (uintptr_t)p < 0x1000) return NULL;
   char c;
-  mach_vm_size_t got = 0;
-  if (mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)(uintptr_t)p, 1, (mach_vm_address_t)(uintptr_t)&c, &got) != KERN_SUCCESS || got != 1)
+  vm_size_t got = 0;   // vm_read_overwrite: mach_vm.h is not available on iOS
+  if (vm_read_overwrite(mach_task_self(), (vm_address_t)(uintptr_t)p, 1, (vm_address_t)(uintptr_t)&c, &got) != KERN_SUCCESS || got != 1)
     return NULL;
   return p;
 }
