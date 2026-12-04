@@ -46,6 +46,8 @@ level=error
 proc=runningboardd
 sender=FrontBoard
 subsystem=com.apple.runningboard
+subsystem=com.apple.coreaudio:h
+subsystem=com.apple.UIKit:Feedback
 match=zebra
 drop=noisy
 console=match
@@ -71,13 +73,19 @@ TAB=$(printf '\t')
   echo "fault${TAB}42${TAB}backboardd${TAB}-${TAB}-${TAB}-${TAB}line one\\nline two"
   echo "?${TAB}43${TAB}kernel${TAB}-${TAB}-${TAB}-${TAB}level not known, kept by nothing"
   echo "error${TAB}44${TAB}SpringBoard${TAB}-${TAB}-${TAB}-${TAB}$(printf 'x%.0s' $(seq 1 200))"
+  echo "default${TAB}106${TAB}audiomxd${TAB}-${TAB}com.apple.coreaudio${TAB}hsrv${TAB}haptic server start"
+  echo "default${TAB}106${TAB}audiomxd${TAB}-${TAB}com.apple.coreaudio${TAB}aqme${TAB}audio queue chatter"
+  echo "default${TAB}106${TAB}audiomxd${TAB}-${TAB}com.apple.coreaudio.other${TAB}hsrv${TAB}another subsystem with that start"
+  echo "default${TAB}33${TAB}SpringBoard${TAB}UIKitCore${TAB}com.apple.UIKit${TAB}FeedbackActivation${TAB}activate generator"
+  echo "default${TAB}33${TAB}SpringBoard${TAB}UIKitCore${TAB}com.apple.UIKit${TAB}-${TAB}uikit without a category"
+  echo "default${TAB}34${TAB}Preferences${TAB}CoreHaptics${TAB}com.apple.corehaptics${TAB}hcln${TAB}client finishing"
 } > "$T/in.txt"
 : > "$T/console"
 "$T/oslog" -c "$T/oslog.conf" -o "$T/syslog.log" -a "$T/apps" -C "$T/console" < "$T/in.txt" > "$T/status.txt"
 L=$T/syslog.log
 check "start line in the log" "$L" "--- oneios-oslog start"
 check "the status names the app keys" "$T/status.txt" "com.hammerandchisel.discord, Discord, proc Discord"
-check "a bad filter line is said" "$T/status.txt" "oslog.conf:13: not a rule"
+check "a bad filter line is said" "$T/status.txt" "oslog.conf:15: not a rule"
 absent "a default line of nobody's is not kept" "$L" "a plain line nobody wants"
 check "level=error keeps any process's error" "$L" " E - locationd[11] locationd failed hard"
 check "proc= keeps its default lines" "$L" " N - runningboardd[32] (RunningBoard) [com.apple.runningboard:job] runningboard default line"
@@ -87,6 +95,11 @@ absent "the app's name is a whole word: Discordant is not it, and drop= applies"
 absent "Discordant alone keeps nothing" "$L" "Discordant is not the app"
 check "an app hit is kept although drop= matches" "$L" "launchd[1] [com.apple.xpc.launchd:x] spawn of /Applications/Discord.app/Discord failed"
 check "every line of the app's own process" "$L" " I * Discord[700] (hermes) hermes says hi"
+check "subsystem=NAME:CAT keeps the categories that start with CAT" "$L" "[com.apple.coreaudio:hsrv] haptic server start"
+absent "subsystem=NAME:CAT: not the other categories" "$L" "audio queue chatter"
+absent "subsystem=NAME:CAT: NAME is the whole subsystem" "$L" "another subsystem with that start"
+check "subsystem=NAME:CAT: a longer category" "$L" "[com.apple.UIKit:FeedbackActivation] activate generator"
+absent "subsystem=NAME:CAT: not a line without a category" "$L" "uikit without a category"
 check "match= hits any case" "$L" " N * cfprefsd[41] a ZEBRA crossing"
 check "newlines become \\n" "$L" " F - backboardd[42] line one\\nline two"
 absent "a line of unknown level is kept by no level rule" "$L" "level not known"
@@ -115,6 +128,9 @@ check "the newest line is in the new file" "$T/rot.log" "rotation line 59 "
 "$T/oslog" -c "$T/missing.conf" -o "$T/b.log" -a "$T/apps" -C - < "$T/in.txt" > "$T/status3.txt"
 check "a missing filter: the built-in rules" "$T/status3.txt" "missing: built-in rules"
 check "built-in: runningboardd's default lines" "$T/b.log" "runningboard default line"
+check "built-in: the haptic server's lines" "$T/b.log" "haptic server start"
+check "built-in: CoreHaptics' client lines" "$T/b.log" "[com.apple.corehaptics:hcln] client finishing"
+absent "built-in: not the rest of audiomxd" "$T/b.log" "audio queue chatter"
 check "built-in: FrontBoard's lines" "$T/b.log" "frontboard about Discordant"
 
 # a filter others can write is not used

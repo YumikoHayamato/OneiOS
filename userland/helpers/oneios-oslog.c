@@ -20,7 +20,8 @@
 //   info=1  debug=1     ask the stream for info and debug lines too (more work for diagnosticd and for us)
 //   proc=NAME           every line of this process (the executable's name: runningboardd, launchd, kernel)
 //   sender=NAME         every line logged by this library or framework (FrontBoard, dyld)
-//   subsystem=PREFIX    every line of a subsystem that starts with PREFIX (com.apple.runningboard)
+//   subsystem=PREFIX    every line of a subsystem that starts with PREFIX (com.apple.runningboard), exact case
+//   subsystem=NAME:CAT  every line of the subsystem NAME (whole) whose category starts with CAT (com.apple.coreaudio:h)
 //   match=TEXT          every line whose message, process, library, subsystem or category has TEXT (any case)
 //   apps=1              the apps of APPS_DIR count as matches: bundle id (any case), name and executable (whole word,
 //                       exact case), and every line of a process of that name. Read again when the folder changes
@@ -32,22 +33,30 @@
 //   sync_s=5            fsync OUT this often while lines come (the VM is killed at the end of a session)
 //   max_line=2000       longer messages are cut
 //   enable=0            no stream (the service stays, idle): to turn it off from the addon
-//   level_byte=N        read the level at candidate N (0..3, the status line names them) instead of the self-test's
+//   level_byte=N        read the level at candidate N (0..3, the status line names them) instead of the usual place
 // The file is read again when it changes (checked every 10 s) and on SIGHUP. A file that is not this process's user's
 // (root's) or that others can write is ignored (the built-in rules are used), as oneios-init does with services.d.
 //
 // Source: LoggingSupport's activity stream, served by diagnosticd: os_activity_stream_for_pid(-1, flags, block), the
 // SPI LLDB's debugserver used for DarwinLog (llvm-project, release/12.x, lldb/tools/debugserver/source/MacOSX/
 // DarwinLog/ActivityStreamSPI.h, Apache-2.0 WITH LLVM-exception: the names and constants below are that header's).
-// The entry has grown since: the layout below is the one 24A446's LoggingSupport declares in the type encoding of its
-// stream block (a 32-bit field after proc_id, two 64-bit fields before the common `offset`, five fields after
-// `persisted`). diagnosticd gives a stream to a client entitled com.apple.private.logging.stream (24A446's diagnosticd:
+// The entry has grown since, and its head is packed to 4 bytes: 24A446's LoggingSupport fills type, pid, proc_id, a
+// 32-bit uid, then the process's uuid and path pointers at +0x14 and +0x1c (not +0x18 and +0x20), the two activity
+// ids, and the per-type part at +0x34; that part is laid out naturally (for a log message 184 bytes: the whole entry is
+// 236). Read off the function that fills the entry from diagnosticd's reply and off the stream block's type encoding;
+// `struct os_entry` below, with _Static_asserts that the host build checks too. Until 2026-12-04 this file had the
+// head unpacked: every pointer was read 4 bytes off, so no line had a name or a text and nothing was kept.
+// diagnosticd gives a stream to a client entitled com.apple.private.logging.stream (24A446's diagnosticd:
 // "allowing %s (%d) entitled access to stream"); build.sh signs this helper with it.
 //
-// The level: the entry carries it in a byte that this file reads at one of a few candidate places; which one is
-// found at start by a self-test: one default and one error line of our own (os_log), and the candidate that reads
-// 0x00 and 0x10 for them wins. Until then, or when none does, the level is "?" and such lines are kept by the proc=,
-// sender=, subsystem=, match= and app rules only. The status line says which candidate won.
+// The level is the type byte of the entry's trace id (bits 8..15), as LoggingSupport's own event class reads it.
+//
+// The self-test, at start, says in log/oslog.log whether all of this holds on the running iOS: how many of the first
+// log lines carry a process path; whether one default and one error line of our own (os_log) came back, with their
+// text, subsystem and category; and whether the level reads 0x00 and 0x10 for them (three other places are tried
+// when it does not; when none fits the level is "?" and lines are kept by the proc=, sender=, subsystem=, match= and
+// app rules only). When any of it fails, the raw bytes of a few entries follow ("raw entry ..."), with every pointer
+// in them that points at text: enough to read the layout of another iOS off the log.
 //
 // Status (start, the stream's events, the self-test, counts every 10 minutes) goes to stdout, which oneios-init keeps
 // in log/oslog.log; a start line and failures also go to the console as "ONEIOS-OSLOG ...". The service must not be
@@ -258,6 +267,8 @@ static const char *builtin[] = {
   "level=error", "proc=launchd", "proc=runningboardd", "proc=amfid", "proc=ReportCrash", "proc=kernel", "proc=SpringBoard",
   "sender=FrontBoard", "sender=FrontBoardServices", "sender=dyld",
   "subsystem=com.apple.runningboard", "subsystem=com.apple.FrontBoard",
+  "subsystem=com.apple.corehaptics", "subsystem=com.apple.coreaudio:h", "subsystem=com.apple.coreaudio:sss",
+  "subsystem=com.apple.UIKit:Feedback", "subsystem=com.apple.UIKit:UIKBFeedbackGenerator", "subsystem=com.apple.ToneLibrary",
   "apps=1", "scan=1", "match=discord", "console=match", NULL,
 };
 
@@ -440,8 +451,16 @@ static int rule_hit(const struct entry *e) {
   if (rank_of(e->level) >= rules.level) return 1;
   if (in_list(rules.proc, rules.nproc, e->proc) || in_list(rules.sender, rules.nsender, e->sender)) return 1;
   if (e->subsystem)
-    for (int i = 0; i < rules.nsubsystem; i++)
-      if (!strncmp(e->subsystem, rules.subsystem[i], strlen(rules.subsystem[i]))) return 1;
+    for (int i = 0; i < rules.nsubsystem; i++) {
+      const char *rule = rules.subsystem[i], *colon = strchr(rule, ':');
+      if (!colon) {
+        if (!strncmp(e->subsystem, rule, strlen(rule))) return 1;
+        continue;
+      }
+      size_t n = (size_t)(colon - rule);     // NAME:CAT: the whole subsystem, the category's start
+      if (strncmp(e->subsystem, rule, n) || e->subsystem[n]) continue;
+      if (!strncmp(e->category ? e->category : "", colon + 1, strlen(colon + 1))) return 1;
+    }
   return 0;
 }
 
@@ -638,6 +657,69 @@ static void tick(void) {
   }
 }
 
+// ---- the stream entry's layout (24A446; the host build checks the offsets too) ------------------------------------
+
+struct os_timeval { int64_t sec; int32_t usec; };            // Darwin's timeval: 16 bytes
+struct os_timezone { int32_t minuteswest, dsttime; };
+struct os_common {             // {os_activity_stream_common_s=QQQ**{timeval=qi}{timezone=ii}QQI}: 88 bytes
+  uint64_t trace_id;           // bits 8..15: the os_log type (the level)
+  uint64_t timestamp, thread;
+  const uint8_t *image_uuid;
+  const char *image_path;      // the library that logged
+  struct os_timeval tv_gmt;
+  struct os_timezone tz;
+  uint64_t offset, format_offset;
+  uint32_t flags;              // bit 0: a 32-bit process
+};
+struct os_message {            // {os_log_message_s=<common>**Q*Q**ICB(?=QQ)*(?=CC)C*}: 184 bytes
+  struct os_common c;
+  const char *format;
+  const uint8_t *buffer;
+  uint64_t buffer_sz;
+  const uint8_t *privdata;
+  uint64_t privdata_sz;
+  const char *subsystem, *category;
+  uint32_t oversize_id;
+  uint8_t ttl;
+  bool persisted;
+  union { uint64_t a, b; } added_u64;
+  const char *added_str1;
+  union { uint8_t a, b; } added_u8;   // level candidate 0
+  uint8_t added_byte;                 // level candidate 3
+  const char *added_str2;
+};
+#pragma pack(push, 4)
+struct os_entry {              // {os_activity_stream_entry_s=IiQI**QQ(...)}: the head is packed to 4 bytes
+  uint32_t type;
+  int32_t pid;
+  uint64_t proc_id;
+  uint32_t uid;
+  const uint8_t *proc_imageuuid;      // +0x14
+  const char *proc_imagepath;         // +0x1c
+  uint64_t activity_id, parent_id;
+  union { struct os_common common; struct os_message log; } u;   // +0x34
+};
+#pragma pack(pop)
+#define MESSAGE_AT offsetof(struct os_entry, u)
+#if UINTPTR_MAX == 0xffffffffffffffffu
+_Static_assert(offsetof(struct os_common, offset) == 64 && sizeof(struct os_common) == 88, "os_activity_stream_common_s");
+_Static_assert(offsetof(struct os_message, format) == 88, "os_log_message_s format");
+_Static_assert(offsetof(struct os_message, subsystem) == 128, "os_log_message_s subsystem");
+_Static_assert(offsetof(struct os_message, persisted) == 149, "os_log_message_s persisted");
+_Static_assert(offsetof(struct os_message, added_u8) == 168, "os_log_message_s level byte");
+_Static_assert(offsetof(struct os_message, added_str2) == 176 && sizeof(struct os_message) == 184, "os_log_message_s size");
+_Static_assert(offsetof(struct os_entry, uid) == 0x10, "os_activity_stream_entry_s uid");
+_Static_assert(offsetof(struct os_entry, proc_imageuuid) == 0x14, "os_activity_stream_entry_s uuid");
+_Static_assert(offsetof(struct os_entry, proc_imagepath) == 0x1c, "os_activity_stream_entry_s path");
+_Static_assert(offsetof(struct os_entry, activity_id) == 0x24, "os_activity_stream_entry_s activity");
+_Static_assert(MESSAGE_AT == 0x34, "os_activity_stream_entry_s union");
+_Static_assert(MESSAGE_AT + offsetof(struct os_message, c.image_path) == 0x54, "library path");
+_Static_assert(MESSAGE_AT + offsetof(struct os_message, subsystem) == 0xb4, "subsystem");
+_Static_assert(MESSAGE_AT + offsetof(struct os_message, category) == 0xbc, "category");
+_Static_assert(MESSAGE_AT + offsetof(struct os_message, persisted) == 0xc9, "persisted");
+_Static_assert(sizeof(struct os_entry) == 0xec, "os_activity_stream_entry_s size");
+#endif
+
 // ---- the guest: LoggingSupport's activity stream ------------------------------------------------------------------
 #if defined(__APPLE__) && !defined(ONEIOS_HOST_TEST)
 #include <dispatch/dispatch.h>
@@ -652,52 +734,6 @@ static void tick(void) {
 #define STREAM_EVENT_STARTED 1u
 #define STREAM_EVENT_STOPPED 2u
 #define STREAM_EVENT_FAILED 3u
-
-// 24A446's layout (LoggingSupport's type encoding; the offsets are checked below)
-struct os_common {             // {os_activity_stream_common_s=QQQ**{timeval=qi}{timezone=ii}QQI}
-  uint64_t trace_id, timestamp, thread;
-  const uint8_t *image_uuid;
-  const char *image_path;      // the library that logged
-  struct timeval tv_gmt;
-  struct timezone tz;
-  uint64_t added1, added2;     // not in LLDB's header
-  uint32_t offset;
-};
-struct os_message {            // {os_log_message_s=<common>**Q*Q**ICB(?=QQ)*(?=CC)C*}
-  struct os_common c;
-  const char *format;
-  const uint8_t *buffer;
-  uint64_t buffer_sz;
-  const uint8_t *privdata;
-  uint64_t privdata_sz;
-  const char *subsystem, *category;
-  uint32_t oversize_id;
-  uint8_t ttl;
-  bool persisted;
-  union { uint64_t a, b; } added_u64;
-  const char *added_str1;
-  union { uint8_t a, b; } added_u8;   // level candidate 0: a union of two bytes (os_log_type_t, os_signpost_type_t?)
-  uint8_t added_byte;                 // level candidate 3
-  const char *added_str2;
-};
-struct os_entry {              // {os_activity_stream_entry_s=IiQI**QQ(...)}
-  uint32_t type;
-  int32_t pid;
-  uint64_t proc_id;
-  uint32_t added;
-  const uint8_t *proc_imageuuid;
-  const char *proc_imagepath;
-  uint64_t activity_id, parent_id;
-  union { struct os_common common; struct os_message log; } u;
-};
-_Static_assert(offsetof(struct os_common, offset) == 80, "os_activity_stream_common_s");
-_Static_assert(offsetof(struct os_message, format) == 88, "os_log_message_s format");
-_Static_assert(offsetof(struct os_message, subsystem) == 128, "os_log_message_s subsystem");
-_Static_assert(offsetof(struct os_message, added_u64) == 152, "os_log_message_s after persisted");
-_Static_assert(offsetof(struct os_message, added_u8) == 168, "os_log_message_s level byte");
-_Static_assert(sizeof(struct os_message) == 184, "os_log_message_s size");
-_Static_assert(offsetof(struct os_entry, proc_imagepath) == 32, "os_activity_stream_entry_s path");
-_Static_assert(offsetof(struct os_entry, u) == 56, "os_activity_stream_entry_s union");
 
 // A string pointer of a stream entry, or NULL when it does not point at mapped memory (checked by the kernel, no fault).
 static const char *readable(const char *p) {
@@ -715,19 +751,32 @@ static void *(*stream_for_pid)(pid_t pid, uint32_t flags, stream_block_t block);
 static void (*stream_resume)(void *stream);
 static void (*stream_cancel)(void *stream);
 static void (*stream_set_event_handler)(void *stream, event_block_t block);
-static char *(*copy_formatted_message)(struct os_message *message);
+static char *(*copy_formatted_message)(void *message);   // os_log_message_s *: the entry's part at MESSAGE_AT
 
 #define CANDIDATES 4
 static const char *candidate_names[CANDIDATES] = {
-  "0: the byte after the signpost fields (+168)", "1: the tracepoint id's type byte", "2: the entry type's low byte",
-  "3: the byte at +169"};
-static int level_source = -1;   // the candidate the self-test chose; -1: not known
-static int selftest_done, selftest_seen[2], selftest_value[2][CANDIDATES], selftest_sent;
+  "0: the byte after the signpost fields (message +168)", "1: the trace id's type byte (bits 8..15)",
+  "2: the entry type's low byte", "3: the byte at message +169"};
+static int level_source = 1;    // the trace id's type byte, until the self-test says otherwise; -1: not known
+static int selftest_done, selftest_seen[2], selftest_value[2][CANDIDATES], selftest_names[2], selftest_sent;
 static uint8_t selftest_raw[2][40];          // the message's bytes 144..183 (oversize_id to the end)
 static uint32_t selftest_type[2];
 static uint64_t selftest_trace[2];
 static time_t selftest_at;
 static os_log_t selftest_log;
+static unsigned own_seen, own_text;          // log entries of our pid before the self-test ended; those with a text
+static char own_proc[64];
+
+// The layout's own check: the first log lines of any process, with a process and a library path or without.
+#define SAMPLE 200
+static unsigned sample_n, sample_proc, sample_sender;
+static char sample_first[96];
+
+// A few entries as they came, said when the self-test fails: up to 3 of the first lines, up to 2 of our own.
+#define DUMPS 5
+#define DUMPS_OTHERS 3
+static struct { uint8_t raw[sizeof(struct os_entry)]; char strings[480]; int own; } dumps[DUMPS];
+static int ndumps, ndumps_others, dumps_said;
 
 // The stream: started and stopped on `queue` only, never under the lock (its entries take the lock on their queue).
 static void *stream;
@@ -747,6 +796,64 @@ static int candidate(int which, const struct os_entry *e) {
   }
 }
 
+// The text at `address` into out when it is mapped and starts with 3 printable characters (read by the kernel, no
+// fault; not past the 4K page it starts in); 0 otherwise.
+static int peek_string(uint64_t address, char *out, size_t size) {
+  if (address < 0x100000000ull) return 0;        // below every mapping of a 64-bit process
+  size_t n = 0x1000 - (size_t)(address & 0xfff);
+  if (n > size - 1) n = size - 1;
+  vm_size_t got = 0;
+  if (vm_read_overwrite(mach_task_self(), (vm_address_t)address, n, (vm_address_t)(uintptr_t)out, &got) != KERN_SUCCESS)
+    return 0;
+  out[got < n ? got : n] = 0;
+  size_t i = 0;
+  while (out[i] && (unsigned char)out[i] >= 0x20 && (unsigned char)out[i] <= 0x7e) i++;
+  out[i] = 0;
+  return i >= 3;
+}
+
+// Keep e's bytes and the texts its pointers reach (under the lock, while the entry is alive).
+static void capture(const struct os_entry *e, int own) {
+  if (ndumps == DUMPS || (!own && ndumps_others == DUMPS_OTHERS)) return;
+  vm_size_t got = 0;
+  if (vm_read_overwrite(mach_task_self(), (vm_address_t)(uintptr_t)e, sizeof dumps[0].raw,
+                        (vm_address_t)(uintptr_t)dumps[ndumps].raw, &got) != KERN_SUCCESS || got != sizeof dumps[0].raw)
+    return;
+  char *text = dumps[ndumps].strings;
+  size_t o = 0;
+  text[0] = 0;
+  for (size_t at = 0; at + 8 <= sizeof dumps[0].raw && o + 64 < sizeof dumps[0].strings; at += 4) {
+    uint64_t p;
+    char s[40];
+    memcpy(&p, dumps[ndumps].raw + at, sizeof p);
+    if (!peek_string(p, s, sizeof s)) continue;
+    int n = snprintf(text + o, sizeof dumps[0].strings - o, " +0x%02x=\"%s\"", (unsigned)at, s);
+    if (n > 0) o += (size_t)n;
+  }
+  dumps[ndumps].own = own;
+  if (!own) ndumps_others++;
+  ndumps++;
+}
+
+static void dumps_say(void) {
+  if (dumps_said) return;
+  dumps_said = 1;
+  if (!ndumps) say("raw entries: none kept (no log line came, or its bytes could not be read)");
+  for (int d = 0; d < ndumps; d++) {
+    for (size_t row = 0; row < sizeof dumps[d].raw; row += 64) {
+      char hex[64 * 2 + 16 + 1];
+      size_t o = 0;
+      for (size_t b = row; b < row + 64 && b < sizeof dumps[d].raw; b++) {
+        if (b > row && b % 4 == 0) hex[o++] = ' ';
+        o += (size_t)snprintf(hex + o, 3, "%02x", dumps[d].raw[b]);
+      }
+      hex[o] = 0;
+      say("raw entry %d%s +0x%02x: %s", d, dumps[d].own ? " (our own)" : "", (unsigned)row, hex);
+    }
+    say("raw entry %d: pointers to text (offset=\"its start\"):%s", d, dumps[d].strings[0] ? dumps[d].strings : " none");
+  }
+}
+
 // Our two self-test lines (on `queue`, without the lock).
 static void selftest_send(void) {
   pthread_mutex_lock(&lock);
@@ -759,43 +866,78 @@ static void selftest_send(void) {
   os_log_with_type(log, OS_LOG_TYPE_ERROR, "oneios-oslog self-test error");
 }
 
-// One of our own lines (under the lock): a self-test line records the candidates' bytes.
-static void selftest_entry(const struct os_entry *e, const char *text) {
+// The self-test's verdict (under the lock): when both lines are back, or when they are not after 30 s.
+static void selftest_report(void) {
+  selftest_done = 1;
+  int both = selftest_seen[0] && selftest_seen[1];
+  int layout = sample_n > 0 && sample_proc * 2 >= sample_n;
+  int names = both && selftest_names[0] && selftest_names[1];
+  int found = -1;
+  if (both) {
+    static const int order[CANDIDATES] = {1, 0, 2, 3};
+    for (int i = 0; i < CANDIDATES && found < 0; i++)
+      if (selftest_value[0][order[i]] == LV_DEFAULT && selftest_value[1][order[i]] == LV_ERROR) found = order[i];
+    level_source = found;
+  }
+  say("self-test: layout %s: %u of the first %u log lines carry a process path (the first: %s), %u a library path",
+      layout ? "ok" : "WRONG", sample_proc, sample_n, sample_first[0] ? sample_first : "none", sample_sender);
+  say("self-test: our own lines: %u entries of pid %d seen (%u with a text; process name read: %s), default line %s, "
+      "error line %s, subsystem and category %s (%lu entries seen in all)", own_seen, (int)self_pid, own_text,
+      own_proc[0] ? own_proc : "none", selftest_seen[0] ? "back" : "NOT back", selftest_seen[1] ? "back" : "NOT back",
+      names ? "ok" : both ? "WRONG" : "not checked", n_seen);
+  if (both) {
+    char values[200];
+    snprintf(values, sizeof values, "default/error read at 0..3: 0x%02x/0x%02x, 0x%02x/0x%02x, 0x%02x/0x%02x, 0x%02x/0x%02x",
+             selftest_value[0][0], selftest_value[1][0], selftest_value[0][1], selftest_value[1][1], selftest_value[0][2],
+             selftest_value[1][2], selftest_value[0][3], selftest_value[1][3]);
+    for (int w = 0; w < 2; w++) {
+      char hex[3 * sizeof selftest_raw[w] + 1];
+      for (size_t b = 0; b < sizeof selftest_raw[w]; b++) snprintf(hex + 3 * b, 4, "%02x ", selftest_raw[w][b]);
+      say("self-test %s line: entry type 0x%04x, trace id 0x%016llx, message bytes 144..183: %s", w ? "error" : "default",
+          selftest_type[w], (unsigned long long)selftest_trace[w], hex);
+    }
+    if (found >= 0) say("self-test: the level is %s (%s)", candidate_names[found], values);
+    else say("self-test: no candidate reads the levels (%s): levels are '?', level= keeps nothing", values);
+  } else {
+    say("self-test: the level is taken from %s, not checked (our lines did not come back)", candidate_names[level_source]);
+  }
+  if (layout && names && found >= 0) {
+    say("self-test ok: the entry layout works (pid, process, library, subsystem, category, text, level)");
+    console_say("ONEIOS-OSLOG self-test ok: layout and levels work; log %s", out_path);
+    return;
+  }
+  char failed[120];
+  snprintf(failed, sizeof failed, "%s%s%s%s%s", layout ? "" : " layout", own_seen ? "" : " no-entry-of-our-pid",
+           both ? "" : own_text ? " our-lines-not-recognised" : own_seen ? " no-text" : "", both && !names ? " names" : "",
+           both && found < 0 ? " level" : "");
+  say("self-test FAILED:%s. The raw bytes of a few entries follow: read the layout off them", failed);
+  console_say("ONEIOS-OSLOG self-test FAILED:%s; raw entries in /private/var/oneios/log/oslog.log", failed);
+  dumps_say();
+}
+
+// One of our own lines (under the lock): a self-test line records what was read of it.
+static void selftest_entry(const struct os_entry *e, const struct entry *x, const char *text) {
+  own_seen++;
+  if (text) own_text++;
+  if (x->proc && !own_proc[0]) snprintf(own_proc, sizeof own_proc, "%s", x->proc);
+  capture(e, 1);
   int which = !text ? -1 : strstr(text, "oneios-oslog self-test error") ? 1 : strstr(text, "oneios-oslog self-test default") ? 0 : -1;
   if (which < 0) return;
   selftest_seen[which] = 1;
+  selftest_names[which] = x->subsystem && !strcmp(x->subsystem, "com.oneios.oslog") && x->category &&
+                          !strcmp(x->category, "self-test");
   for (int c = 0; c < CANDIDATES; c++) selftest_value[which][c] = candidate(c, e);
-  memcpy(selftest_raw[which], (const uint8_t *)&e->u.log + 144, sizeof selftest_raw[which]);
+  memcpy(selftest_raw[which], (const uint8_t *)e + MESSAGE_AT + 144, sizeof selftest_raw[which]);
   selftest_type[which] = e->type;
   selftest_trace[which] = e->u.log.c.trace_id;
-  if (!selftest_seen[0] || !selftest_seen[1]) return;
-  selftest_done = 1;
-  for (int c = 0; c < CANDIDATES && level_source < 0; c++)
-    if (selftest_value[0][c] == LV_DEFAULT && selftest_value[1][c] == LV_ERROR) level_source = c;
-  char values[200];
-  snprintf(values, sizeof values, "default/error read at 0..3: 0x%02x/0x%02x, 0x%02x/0x%02x, 0x%02x/0x%02x, 0x%02x/0x%02x",
-           selftest_value[0][0], selftest_value[1][0], selftest_value[0][1], selftest_value[1][1], selftest_value[0][2],
-           selftest_value[1][2], selftest_value[0][3], selftest_value[1][3]);
-  for (int w = 0; w < 2; w++) {     // the raw bytes, to read the level off this log should no candidate fit
-    char hex[3 * sizeof selftest_raw[w] + 1];
-    for (size_t b = 0; b < sizeof selftest_raw[w]; b++) snprintf(hex + 3 * b, 4, "%02x ", selftest_raw[w][b]);
-    say("self-test %s line: entry type 0x%04x, trace id 0x%016llx, message bytes 144..183: %s", w ? "error" : "default",
-        selftest_type[w], (unsigned long long)selftest_trace[w], hex);
-  }
-  if (level_source >= 0) {
-    say("self-test: the level is %s (%s)", candidate_names[level_source], values);
-    console_say("ONEIOS-OSLOG self-test ok: levels known (%s); log %s", candidate_names[level_source], out_path);
-  } else {
-    say("self-test: no candidate reads the levels (%s): levels are '?', level= keeps nothing", values);
-    console_say("ONEIOS-OSLOG self-test: levels unknown (%s); log %s", values, out_path);
-  }
+  if (selftest_seen[0] && selftest_seen[1]) selftest_report();
 }
 
 static const char *format_entry(void *ctx) {
   struct os_entry *e = ctx;
   static char *last;
   free(last);
-  last = copy_formatted_message ? copy_formatted_message(&e->u.log) : NULL;
+  last = copy_formatted_message ? copy_formatted_message((char *)e + MESSAGE_AT) : NULL;
   if (!last && readable(e->u.log.format)) last = strdup(e->u.log.format);
   return last;
 }
@@ -812,23 +954,37 @@ static bool on_entry(struct os_entry *e, int error, unsigned generation) {
   }
   n_seen++;
   if ((e->type & 0xff00u) != STREAM_TYPE_LOG) { pthread_mutex_unlock(&lock); return true; }
-  if (e->pid == self_pid) {                // our own lines: the self-test only, never written (no loop)
-    if (!selftest_done) selftest_entry(e, format_entry(e));
-    pthread_mutex_unlock(&lock);
-    return true;
-  }
   struct entry x = {0};
   int source = rules.level_byte >= 0 ? rules.level_byte : level_source;
   x.level = source >= 0 ? candidate(source, e) : LV_UNKNOWN;
   if (x.level != LV_DEFAULT && x.level != LV_INFO && x.level != LV_DEBUG && x.level != LV_ERROR && x.level != LV_FAULT)
     x.level = LV_UNKNOWN;
   x.pid = e->pid;
-  // Some entries (run-parity1, 04/12: a crash every 30 s in strrchr at 0x1ca00000001) carry other data where these
-  // pointers are: each string is used only when its first byte can be read.
-  x.proc = base_name(readable(e->proc_imagepath));
-  x.sender = base_name(readable(e->u.log.c.image_path));
+  // Each string is used only when its first byte can be read (a wrong layout once gave a crash every 30 s in strrchr).
+  const char *path = readable(e->proc_imagepath), *library = readable(e->u.log.c.image_path);
+  x.proc = base_name(path);
+  if (x.proc && !*x.proc) x.proc = NULL;
+  if (e->pid == 0 && (!x.proc || !strncmp(x.proc, "kernel", 6))) x.proc = "kernel";   // kernel.development, or no path
+  x.sender = base_name(library);
+  if (x.sender && !*x.sender) x.sender = NULL;
   x.subsystem = readable(e->u.log.subsystem);
   x.category = readable(e->u.log.category);
+  if (!selftest_done) {
+    if (sample_n < SAMPLE) {
+      sample_n++;
+      if (path && path[0] == '/') {
+        sample_proc++;
+        if (!sample_first[0]) snprintf(sample_first, sizeof sample_first, "%s", path);
+      }
+      if (library && library[0] == '/') sample_sender++;
+    }
+    if (e->pid != self_pid) capture(e, 0);
+  }
+  if (e->pid == self_pid) {                // our own lines: the self-test only, never written (no loop)
+    if (!selftest_done) selftest_entry(e, &x, format_entry(e));
+    pthread_mutex_unlock(&lock);
+    return true;
+  }
   handle(&x, format_entry, e);
   pthread_mutex_unlock(&lock);
   return true;
@@ -911,9 +1067,7 @@ static void on_tick(void) {             // on `queue`, every second
     if (selftest_sent < 3) {
       send = 1;
     } else {
-      selftest_done = 1;
-      say("self-test: our own lines did not come back (%lu entries seen): levels are '?'", n_seen);
-      console_say("ONEIOS-OSLOG self-test: no line came back (%lu entries seen)", n_seen);
+      selftest_report();
     }
   }
   pthread_mutex_unlock(&lock);
@@ -930,7 +1084,7 @@ static int run(void) {
     stream_resume = (void (*)(void *))dlsym(ls, "os_activity_stream_resume");
     stream_cancel = (void (*)(void *))dlsym(ls, "os_activity_stream_cancel");
     stream_set_event_handler = (void (*)(void *, event_block_t))dlsym(ls, "os_activity_stream_set_event_handler");
-    copy_formatted_message = (char *(*)(struct os_message *))dlsym(ls, "os_log_copy_formatted_message");
+    copy_formatted_message = (char *(*)(void *))dlsym(ls, "os_log_copy_formatted_message");
   }
   if (!stream_for_pid || !stream_resume || !stream_cancel || !stream_set_event_handler) {
     pthread_mutex_lock(&lock);

@@ -36,16 +36,23 @@ What: a root service that asks diagnosticd for the live stream of every process 
   runningboardd, amfid, ReportCrash, the kernel and SpringBoard, of FrontBoard and dyld in any process; `apps=1`: the
   bundle id, name and executable of every app in Yumi Installer's records (`/private/var/oneios/yumi-installer/installed`,
   read again when it changes) and every line of the app's own process; `match=discord` (2026-12-03's case, also when
-  the bundle id is `<private>`); `match=`, `drop=`, `info=1`/`debug=1`, `console=`. The head of `oneios-oslog.c` lists
-  every key.
+  the bundle id is `<private>`); who asks for a vibration and who serves it (`com.apple.corehaptics`, UIKit's
+  `Feedback*` categories, `com.apple.ToneLibrary`; in audiomxd, which holds the haptic server on 24A446, the
+  `com.apple.coreaudio` categories `h*` and `sss`; `subsystem=NAME:CAT` is a subsystem with the start of a category);
+  `match=`, `drop=`, `info=1`/`debug=1`, `console=`. The head of `oneios-oslog.c` lists every key.
 - **Output** `/private/var/oneios/log/syslog.log`, written once a second (an app line at once), fsync every 5 s,
   rotated to `syslog.log.1` at 20 MB (40 MB at most). App lines also go to the console (`oslog: ...`, at most 20 a
   second; the rest is counted). Status (start, the stream's events, the self-test, counts every 10 minutes) in
   `log/oslog.log`; `ONEIOS-OSLOG ...` lines on the console at start and on failures.
-- **Levels:** the entry's level byte is found at start by a self-test (one default and one error line of its own);
-  the status says which place won, or that the levels are `?` (then `level=` keeps nothing; the other rules still
-  work; `level_byte=N` in the filter forces one of the four places the status line prints; the status also dumps
-  both self-test lines' raw bytes, to read the place off it if none of the four fits).
+- **Layout and self-test:** the stream hands the block a `os_activity_stream_entry_s` whose head is packed to 4
+  bytes on 24A446 (uid at +0x10, the process's uuid and path pointers at +0x14 and +0x1c, the per-type part at +0x34,
+  236 bytes for a log message); the level is the type byte of the trace id. Until 2026-12-04 the helper read the head
+  unpacked, 4 bytes off: 300,000 entries seen, none kept. At start the self-test says in `log/oslog.log` how many of
+  the first 200 log lines carry a process path, whether a default and an error line of its own came back with their
+  text, subsystem and category, and where the level reads 0x00/0x10: `self-test ok: the entry layout works`, or
+  `self-test FAILED: <what>` followed by `raw entry N +0x..: <hex>` lines (up to five entries, 236 bytes each) and,
+  for each, every pointer in it that points at text (`+0x1c="/usr/libexec/..."`): the layout of another iOS can be
+  read off that. `level_byte=N` forces one of the four places the status prints for the level.
 - **Cost:** no info/debug lines unless asked; the filter takes well under a microsecond an entry on the PC
   (200,000 entries in 0.13 s with the writing); diagnosticd does the decoding work for every process while the
   stream is open, so the service is for debugging sessions (`enable=0` in the filter stops the stream).
@@ -54,11 +61,14 @@ What: a root service that asks diagnosticd for the live stream of every process 
   keepalive, throttle 30, bootstrap) and `oneios/enabled/oslog`. The service must not be named `syslog`: oneios-init
   would open `log/syslog.log` for its stdout. Read it after a session with the `oneios-boot` skill's
   `read-data.sh DEST /oneios/log`.
-- **Checked:** the host test (`sh userland/tests/oslog-host.sh`: filter, app names, format, drop, console rate, cut,
-  rotation, refused filter files). The stream's symbols, the entry's layout (type encoding of LoggingSupport's stream
-  block, `_Static_assert`s in the source) and diagnosticd's entitlement were read from 24A446's own files.
-  **Not checked:** a run in the guest (the first is the next session: look for `ONEIOS-OSLOG up` and
-  `ONEIOS-OSLOG self-test ok` on the console).
+- **Checked:** the host test (`sh userland/tests/oslog-host.sh`: filter, `subsystem=NAME:CAT`, app names, format,
+  drop, console rate, cut, rotation, refused filter files, and the entry's offsets as `_Static_assert`s). The
+  offsets were read from 24A446's LoggingSupport: the function that fills the entry from diagnosticd's reply, its
+  event class (text, subsystem, category, level) and the stream block's type encoding; the haptic subsystems and
+  categories from a session's persisted log. The guest part was syntax-checked on the PC against stand-in headers,
+  not built with the iOS SDK.
+  **Not checked:** a run in the guest with this layout (the first is the next session: look for `ONEIOS-OSLOG up` and
+  `ONEIOS-OSLOG self-test ok` on the console, or `self-test FAILED` and the raw entries in `log/oslog.log`).
 
 ## A debug shell
 
