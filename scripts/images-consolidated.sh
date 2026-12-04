@@ -64,8 +64,10 @@ set -euo pipefail
 R=$(cd "$(dirname "$0")/.." && pwd)
 WHICH=${1:-both}
 case $WHICH in parity|new|both) ;; *) echo "usage: $0 [parity|new|both]" >&2; exit 2 ;; esac
-L=${L:-$R/runtime/loader/build/host/xnuloader-crosvm}
-[ -x "$L" ] || make -C "$R/runtime/loader" build/host/xnuloader-crosvm
+# the loader of this checkout, made again when its sources changed since it was built (one left from an older checkout
+# lacks the newer options: --media-encoder, 2026-12-04); L=FILE: that binary as it is
+if [ -z "${L:-}" ]; then L=$R/runtime/loader/build/host/xnuloader-crosvm; make -s --no-print-directory -C "$R/runtime/loader" build/host/xnuloader-crosvm; fi
+[ -x "$L" ] || { echo "images-consolidated: no loader $L" >&2; exit 1; }
 C=${C:-$R/out/consolidated}
 KC=${KC:-$C/kernel/kernel.kc}
 SET=${SET:-$C/set/24A446}
