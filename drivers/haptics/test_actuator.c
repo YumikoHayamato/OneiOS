@@ -10,7 +10,7 @@ static int failures, checks;
 
 #define PERIOD 240u   // the engine's period: 5 ms at 48 kHz
 
-struct tally { unsigned vibs, stops, impacts, impact_intensity, first_ms, last_intensity, last_hz; };
+struct tally { unsigned vibs, stops, impacts, impact_intensity, first_ms, last_intensity, last_hz, fed_ms, first_at_ms, held_ms; };
 
 // Feeds `ms` of a sine of `hz` at `amplitude` (0: silence) in engine periods; counts the requests.
 static void feed(struct oa_state *s, struct tally *t, unsigned ms, double hz, double amplitude, unsigned channels, double *phase)
@@ -23,8 +23,9 @@ static void feed(struct oa_state *s, struct tally *t, unsigned ms, double hz, do
 			for (unsigned c = 0; c < channels; c++) buf[i * channels + c] = v;
 		}
 		struct oa_request r = oa_period(s, buf, PERIOD, channels);
+		t->fed_ms += 5;
 		if (r.action == OA_VIB) {
-			if (!t->vibs) t->first_ms = r.ms;
+			if (!t->vibs) { t->first_ms = r.ms; t->first_at_ms = t->fed_ms; t->held_ms = r.held_ms; }
 			t->vibs++;
 			t->last_intensity = r.intensity;
 			t->last_hz = r.hz;
@@ -134,6 +135,63 @@ int main(void)
 		feed(&s, &t, 100, 0, 0, 1, &phase);
 		CHECK(t.impacts == 0 && t.vibs >= 15 && t.vibs <= 40 && t.stops == 1,
 		    "native sustained: impacts %u, vib %u, stops %u", t.impacts, t.vibs, t.stops);
+	}
+
+	// The hold (oneios_haptic_hold=10): a tap is played once, 10 ms after it began, as loud as it was, although the
+	// samples are silent by then; without the hold it is asked in its first period.
+	{
+		struct oa_state s; memset(&s, 0, sizeof s);
+		struct tally t = { 0 };
+		feed(&s, &t, 5, 230, 32000, 1, &phase);
+		CHECK(t.vibs == 1 && t.first_at_ms == 5 && t.held_ms == 0, "no hold: %u requests, the first after %u ms", t.vibs, t.first_at_ms);
+		struct oa_state h; memset(&h, 0, sizeof h); h.hold_us = 10000;
+		struct tally u = { 0 };
+		feed(&h, &u, 5, 230, 32000, 1, &phase);
+		CHECK(u.vibs == 0 && h.held, "hold: %u requests in the tap's own period, held %d", u.vibs, h.held);
+		feed(&h, &u, 200, 0, 0, 1, &phase);
+		CHECK(u.vibs == 1 && u.stops == 0 && !h.held, "hold: tap: %u requests, %u stops", u.vibs, u.stops);
+		CHECK(u.first_at_ms == 15 && u.held_ms == 10, "hold: tap asked after %u ms (held %u ms)", u.first_at_ms, u.held_ms);
+		CHECK(u.first_ms == OA_TAP_MS && u.last_intensity > 900, "hold: tap of %u ms, intensity %u", u.first_ms, u.last_intensity);
+		// the next tap is held again
+		feed(&h, &u, 5, 230, 16000, 1, &phase);
+		CHECK(u.vibs == 1 && h.held, "hold: second tap: %u requests, held %d", u.vibs, h.held);
+		feed(&h, &u, 100, 0, 0, 1, &phase);
+		CHECK(u.vibs == 2 && u.last_intensity > 400 && u.last_intensity < 520, "hold: second tap: %u requests, intensity %u", u.vibs, u.last_intensity);
+	}
+	// The hold and the stream's end: 5 ms after a tap began nothing was asked yet, so the caller (StopIO) can drop it.
+	{
+		struct oa_state s; memset(&s, 0, sizeof s); s.hold_us = 30000;
+		struct tally t = { 0 };
+		feed(&s, &t, 15, 230, 20000, 1, &phase);
+		feed(&s, &t, 10, 0, 0, 1, &phase);
+		CHECK(t.vibs == 0 && s.held && s.held_us == 20000 && s.held_peak > 19000, "hold: at the stop: %u requests, held %d for %u us, peak %u",
+		    t.vibs, s.held, s.held_us, s.held_peak);
+	}
+	// The hold and a long vibration: late by the hold, then as without it (the frequency, one stop).
+	{
+		struct oa_state s; memset(&s, 0, sizeof s); s.hold_us = 20000;
+		struct tally t = { 0 };
+		feed(&s, &t, 1000, 160, 16000, 1, &phase);
+		unsigned during = t.vibs;
+		feed(&s, &t, 100, 0, 0, 1, &phase);
+		CHECK(during >= 15 && during <= 40 && t.first_at_ms == 25 && t.held_ms == 20, "hold: long: %u requests in 1 s, the first after %u ms", during, t.first_at_ms);
+		CHECK(t.last_hz >= 150 && t.last_hz <= 170 && t.stops == 1, "hold: long: %u Hz, %u stops", t.last_hz, t.stops);
+	}
+	// A hold longer than the run and its quiet time: a 30 ms run is still played once, and not stopped at once.
+	{
+		struct oa_state s; memset(&s, 0, sizeof s); s.hold_us = 40000;
+		struct tally t = { 0 };
+		feed(&s, &t, 30, 200, 12000, 1, &phase);
+		feed(&s, &t, 200, 0, 0, 1, &phase);
+		CHECK(t.vibs == 1 && t.stops == 0 && t.first_at_ms == 45, "hold: 30 ms run: %u requests, %u stops, after %u ms", t.vibs, t.stops, t.first_at_ms);
+	}
+	// Native taps keep a run back by themselves: the hold is not added to it.
+	{
+		struct oa_state s; memset(&s, 0, sizeof s); s.native_taps = true; s.hold_us = 30000;
+		struct tally t = { 0 };
+		feed(&s, &t, 5, 230, 32000, 1, &phase);
+		feed(&s, &t, 100, 0, 0, 1, &phase);
+		CHECK(t.impacts == 1 && t.vibs == 0 && !s.held, "hold with native taps: impacts %u vibs %u held %d", t.impacts, t.vibs, s.held);
 	}
 
 	printf("actuator: %d checks, %d failures\n", checks, failures);

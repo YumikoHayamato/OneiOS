@@ -19,6 +19,12 @@
  *   - a long run (OA_LONG_MS or more) is stopped after OA_QUIET_MS of silence; a tap runs out;
  *   - intensity = the period's peak, 1..1000 of full scale; frequency = the run's zero crossings,
  *     once the run is 10 ms long (0 before: the host plays the actuator's resonance).
+ *
+ * The hold (hold_us, off when 0; the kernel's oneios_haptic_hold=MS): the first request of a run is kept
+ * back for hold_us and then sent with the loudest peak seen meanwhile, also when the samples have gone
+ * quiet by then. The caller that learns in that time that the stream ends (the device's StopIO) drops it:
+ * s->held says one is kept, s->held_us for how long. Every tap is late by the hold, so it is a test
+ * switch, not a default. Not with native_taps, which keeps a new run back by itself.
  */
 #ifndef ONEIOS_ACTUATOR_H
 #define ONEIOS_ACTUATOR_H
@@ -46,17 +52,21 @@ struct oa_state {
 	uint32_t level, hz;     /* what it asked */
 	uint32_t run_us, run_crossings, quiet_us;
 	int8_t sign;            /* the sign of the first channel's last sample above OA_SILENT (0: none yet) */
+	uint32_t hold_us;       /* the hold: a run's first request waits this long (0: sent at once) */
+	bool held;              /* a first request is kept back */
+	uint32_t held_us, held_peak;    /* for how long, and the loudest sample since the run began */
 };
 
 struct oa_request {
-	int action;             /* OA_NONE, OA_VIB, OA_STOP */
+	int action;             /* OA_NONE, OA_VIB, OA_STOP, OA_IMPACT */
 	uint32_t ms, intensity, hz;
+	uint32_t held_ms;       /* OA_VIB: how long the hold kept it back (0: sent at once) */
 };
 
 static inline struct oa_request
 oa_period(struct oa_state *s, const int16_t *frames, uint32_t count, uint32_t channels)
 {
-	struct oa_request r = { OA_NONE, 0, 0, 0 };
+	struct oa_request r = { OA_NONE, 0, 0, 0, 0 };
 	uint32_t peak = 0, crossings = 0;
 	uint32_t period_us = (uint32_t)((uint64_t)count * 1000000u / OA_RATE);
 
@@ -83,6 +93,17 @@ oa_period(struct oa_state *s, const int16_t *frames, uint32_t count, uint32_t ch
 	if (s->on && s->now_us >= s->until_us) {
 		s->on = false;          /* the request ran out by itself */
 	}
+	/* The hold: a run that begins is kept back; `release` when its time is over. */
+	bool release = false;
+	if (s->held) {
+		s->held_peak = peak > s->held_peak ? peak : s->held_peak;
+		s->held_us += period_us;
+		release = s->held_us >= s->hold_us;
+	} else if (s->hold_us != 0 && !s->native_taps && !s->on && s->run_us == 0 && peak > OA_SILENT) {
+		s->held = true;
+		s->held_us = 0;
+		s->held_peak = peak;
+	}
 	if (peak > OA_SILENT) {
 		if (peak > s->short_peak) s->short_peak = peak;
 		s->run_us += period_us;
@@ -99,6 +120,15 @@ oa_period(struct oa_state *s, const int16_t *frames, uint32_t count, uint32_t ch
 		if (s->native_taps && !s->on && s->run_us < OA_LONG_MS * 1000u) {
 			return r;
 		}
+		if (s->held && !release) {
+			return r;
+		}
+		if (s->held) {          /* released while still loud: the loudest of the hold */
+			uint32_t most = s->held_peak * 1000u / 32768u;
+			intensity = most > intensity ? (most > 1000u ? 1000u : most) : intensity;
+			r.held_ms = s->held_us / 1000u;
+			s->held = false;
+		}
 		if (!s->on || renew || moved > OA_LEVEL_STEP) {
 			r.action = OA_VIB;
 			r.ms = s->run_us > OA_TAP_MS * 1000u ? OA_SEGMENT_MS : OA_TAP_MS;
@@ -110,6 +140,8 @@ oa_period(struct oa_state *s, const int16_t *frames, uint32_t count, uint32_t ch
 			s->hz = hz;
 		}
 	} else {
+		/* the frequency of a run that the hold releases after it went quiet (the run is forgotten below) */
+		uint32_t held_hz = s->run_us >= 10000u ? (uint32_t)((uint64_t)s->run_crossings * 1000000u / (2u * s->run_us)) : 0u;
 		s->quiet_us += period_us;
 		if (s->native_taps && !s->on && s->run_us > 0 &&
 		    s->run_us < OA_LONG_MS * 1000u &&
@@ -129,6 +161,19 @@ oa_period(struct oa_state *s, const int16_t *frames, uint32_t count, uint32_t ch
 			s->run_us = 0;
 			s->run_crossings = 0;
 			if (s->native_taps) { s->short_peak = 0; s->sign = 0; }
+		}
+		if (s->held && release) {       /* a tap shorter than the hold: played now, as it was */
+			uint32_t intensity = s->held_peak * 1000u / 32768u;
+			r.action = OA_VIB;
+			r.ms = OA_TAP_MS;
+			r.intensity = intensity == 0 ? 1 : intensity > 1000u ? 1000u : intensity;
+			r.hz = held_hz;
+			r.held_ms = s->held_us / 1000u;
+			s->on = true;
+			s->until_us = s->now_us + r.ms * 1000u;
+			s->level = r.intensity;
+			s->hz = r.hz;
+			s->held = false;
 		}
 	}
 	/* a session of hours: keep the clock away from the 32-bit wrap */
