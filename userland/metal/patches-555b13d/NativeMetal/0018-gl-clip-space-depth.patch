@@ -39,10 +39,10 @@ Risk: GL processes only (Metal clients make no GL functions and no GL passes). A
 last build's, so its pipelines are translated once more (its own cache; the system's are untouched).
 
 diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
-index f0bf772..bf8d07b 100755
+index 1429760..0a451b2 100755
 --- a/NativeBridgeMetalFrontend.mm
 +++ b/NativeBridgeMetalFrontend.mm
-@@ -3661,6 +3661,7 @@ static uint64_t encodeCommandOf(id object) {
+@@ -3665,6 +3665,7 @@ static uint64_t encodeCommandOf(id object) {
    if(const uint64_t facts=glProgramPassFacts(self)) {
     glProgramViewport(facts,v.originY,v.height);
     if(facts>>32&1){v.originY=(double)(uint32_t)facts-v.originY;v.height=-v.height;}
@@ -50,7 +50,7 @@ index f0bf772..bf8d07b 100755
    }
   }
   const std::array<double,6> values={v.originX,v.originY,v.width,v.height,v.znear,v.zfar};
-@@ -5826,6 +5827,173 @@ static void *glProgramRespelledModule(const NBGLConverter &c,void *context,void
+@@ -5830,6 +5831,173 @@ static void *glProgramRespelledModule(const NBGLConverter &c,void *context,void
   c.moduleDispose(module);
   return read;
  }
@@ -224,7 +224,7 @@ index f0bf772..bf8d07b 100755
  // The AIR bitcode of a GL IR (`bytes` begin with the tag), with `text` the module as LLVM text and with `plain` the module as
  // LLVM's own bitcode writer writes it (nil where the AIR writer was not found: the answer is then that); nil with `failure`.
  // `respellModule`: the module is respelled as text (glProgramRespelledModule) before it is written.
-@@ -5845,6 +6013,7 @@ static NSData *glProgramAIR(const void *bytes,size_t length,bool respellModule,N
+@@ -5849,6 +6017,7 @@ static NSData *glProgramAIR(const void *bytes,size_t length,bool respellModule,N
     if(!context){why=@"no LLVM context";return;}
     void *module=c.generate(context,bytes,length);
     if(module && respellModule)module=glProgramRespelledModule(c,context,module);

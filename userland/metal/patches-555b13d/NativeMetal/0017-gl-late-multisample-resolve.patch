@@ -16,6 +16,12 @@ has ended (the render encoder's endEncoding) each is done on the same command bu
   attachment pixel by pixel, rows from the bottom where the target asks yInvert and the pass was not mirrored (or the other
   way round: a mirrored pass stored its rows from the top already), and the mean of the samples of a truly multisampled
   attachment (oneios-msaa=1).
+The draw reads the attachment as a texture, which the bridge allows only for a texture made with ShaderRead (metal2vulkan
+binding_view: UndeclaredTextureUsage); the renderer may make a multisampled renderbuffer for rendering alone (memoryless on
+Apple's GPUs, where the resolve happens in tile memory). So in a GL process a multisampled colour texture is made with
+ShaderRead added (textureDescriptor; not depth or stencil, not one still memoryless with oneios-msaa=1): its Vulkan image
+gets the sampled usage beside the attachment's; programs.log says the first two ("... made readable too, for its late
+resolve").
 The draw's pass is an ordinary one (no OpenGL mode, nothing of 0015 applies to it): its target is owned by the command buffer
 and, over an IOSurface (a CAEAGLLayer's drawable), counted among the surfaces it writes, as every attachment is; the copy goes
 through the blit encoder, which does the same for its destination. The log (programs.log) says for the first six resolves
@@ -36,13 +42,25 @@ Applies only after: 0015-opengl-es-programs.patch
 Switch: oneios-gl-resolve=0 (ONEIOS_GL_RESOLVE=0): not done, as before. Removable: yes
 (ONEIOS_METAL_SKIP=gl-late-multisample-resolve).
 Risk: GL processes only (the colour attachments are kept for passes 0015 marks as the renderer's; the end's check is one atomic
-read in any other process). A failure is a resolve not done, as before, with its reason in the log.
+read in any other process; the usage added only to a GL process's multisampled colour textures). A failure is a resolve not
+done, as before, with its reason in the log.
 
 diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
-index 9566f13..f0bf772 100755
+index 9566f13..1429760 100755
 --- a/NativeBridgeMetalFrontend.mm
 +++ b/NativeBridgeMetalFrontend.mm
-@@ -3586,6 +3586,8 @@ static uint64_t encodeCommandOf(id object) {
+@@ -1662,6 +1662,10 @@ static bool textureDescriptor(MTLTextureDescriptor *d,NmbTextureDescriptor *out)
+   if((out->options&MTLResourceStorageModeMask)==MTLResourceStorageModeMemoryless)
+    out->options=(out->options&~MTLResourceStorageModeMask)|MTLResourceStorageModePrivate;
+  }
++ {// OneiOS (NativeMetal 0017): a GL app's multisampled colour attachment is readable too, for its late resolve's draw
++  uint64_t glProgramResolveUsage(uint64_t,uint64_t,uint64_t,uint64_t);
++  out->usage=glProgramResolveUsage(out->format,out->usage,(uint64_t)d.sampleCount,out->options);
++ }
+  if(isPvrtc(out->format)) {
+   static std::atomic<bool> told;
+   if(!told.exchange(true)){const char *note="native-metal: PVRTC textures are made RGBA8 and decoded on the CPU\n";(void)!write(2,note,strlen(note));}
+@@ -3586,6 +3590,8 @@ static uint64_t encodeCommandOf(id object) {
    _targetW=0;
   }
   [super endEncoding];
@@ -51,7 +69,7 @@ index 9566f13..f0bf772 100755
  }
  - (void)setRenderPipelineState:(id<MTLRenderPipelineState>)state {
   if(![(id)state isKindOfClass:[NBRenderPipeline class]]){[self.commandBuffer refuse:@"foreign render pipeline"];return;}
-@@ -3640,15 +3642,16 @@ static uint64_t encodeCommandOf(id object) {
+@@ -3640,15 +3646,16 @@ static uint64_t encodeCommandOf(id object) {
  // no call for it): only an app that draws the index 0xFFFF / 0xFFFFFFFF as a vertex differs.
  - (void)setViewportTransformEnabled:(BOOL)enabled {(void)enabled;}
  // ... and at a pass's beginning and end: setDepthCleared and setStencilCleared change nothing that is drawn; a multisampled
@@ -71,7 +89,7 @@ index 9566f13..f0bf772 100755
  }
  - (void)setAlphaTestReferenceValue:(float)value {(void)value;}
  - (void)setPrimitiveRestartEnabled:(BOOL)enabled {(void)enabled;}
-@@ -6219,15 +6222,6 @@ void glProgramDepthStencilMade(id state,MTLDepthStencilDescriptor *d) {
+@@ -6219,15 +6226,6 @@ void glProgramDepthStencilMade(id state,MTLDepthStencilDescriptor *d) {
  unsigned glProgramDepthStencilUse(id state) {
   return glProgramAnswers()?[(NSNumber *)objc_getAssociatedObject(state,&kGLDepthStencilUse) unsignedIntValue]:0;
  }
@@ -87,7 +105,7 @@ index 9566f13..f0bf772 100755
  // How many GL programs this process has had made here: what tells a GL app from every other client of the plug-in.
  static std::atomic<uint32_t> gGLPrograms{0};
  static const char kGLProgramKept=0;   // its address: the key a function keeps its program under
-@@ -6292,6 +6286,8 @@ void glProgramPass(id encoder,MTLRenderPassDescriptor *d,id target) {
+@@ -6292,6 +6290,8 @@ void glProgramPass(id encoder,MTLRenderPassDescriptor *d,id target) {
   objc_setAssociatedObject(encoder,&kGLPassKept,@(height|(uint64_t)mirrored<<32|(uint64_t)surface<<33),OBJC_ASSOCIATION_RETAIN);
   // Metal's default winding, the other way: an app that culls sets its own after this
   if(mirrored)[(id<MTLRenderCommandEncoder>)encoder setFrontFacingWinding:MTLWindingClockwise];
@@ -96,7 +114,7 @@ index 9566f13..f0bf772 100755
   // one line for each kind of pass (the target's kind, what yInvert says, what is done), and the process's first eight passes
   static std::atomic<uint32_t> kinds{0};
   static std::atomic<int> first{0};
-@@ -6309,6 +6305,185 @@ uint64_t glProgramPassFacts(id encoder) {
+@@ -6309,6 +6309,200 @@ uint64_t glProgramPassFacts(id encoder) {
   if(!gGLPasses.load(std::memory_order_relaxed))return 0;
   return [(NSNumber *)objc_getAssociatedObject(encoder,&kGLPassKept) unsignedLongLongValue];
  }
@@ -124,6 +142,21 @@ index 9566f13..f0bf772 100755
 +static bool glProgramResolveOn() {
 + static const bool on=[]{const char *v=getenv("ONEIOS_GL_RESOLVE");return !(v && !strcmp(v,"0"));}();
 + return on;
++}
++// The usage a texture is made with (textureDescriptor): a GL process's multisampled colour attachment also ShaderRead, which
++// the resolve's draw reads it by (the bridge binds no texture for reading that was made without it); the renderer may make
++// it for rendering alone (memoryless on Apple's GPUs: the resolve then happens in the tile memory, which this GPU does not
++// have; with one sample per texture, the default, it is made private). Not for depth and stencil formats (250..262: no
++// late resolve of them), a texture still memoryless (oneios-msaa=1: Metal takes no other usage with it), or with
++// oneios-gl-resolve=0.
++uint64_t glProgramResolveUsage(uint64_t format,uint64_t usage,uint64_t samples,uint64_t options) {
++ if(samples<=1 || !(usage&MTLTextureUsageRenderTarget) || (usage&MTLTextureUsageShaderRead))return usage;
++ if((options&MTLResourceStorageModeMask)==MTLResourceStorageModeMemoryless || (format>=250 && format<=262))return usage;
++ if(!glProgramResolveOn() || !glProgramProcess())return usage;
++ static std::atomic<int> told{0};
++ if(told.fetch_add(1)<2)glProgramNote([NSString stringWithFormat:@"a multisampled colour attachment (Metal format %llu, %llu samples asked, usage %#llx) made readable too, for its late resolve",
++                                       (unsigned long long)format,(unsigned long long)samples,(unsigned long long)usage]);
++ return usage|MTLTextureUsageShaderRead;
 +}
 +// What a GL pass keeps for a resolve named at its end: its colour attachments (NSNull where none) with their levels and
 +// slices, and the resolves asked during the pass.

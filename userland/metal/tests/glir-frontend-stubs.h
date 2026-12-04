@@ -108,7 +108,7 @@ static inline MTLSize MTLSizeMake(NSUInteger w,NSUInteger h,NSUInteger d) {retur
 @end
 typedef struct __IOSurface *IOSurfaceRef; extern "C" uint32_t IOSurfaceGetPixelFormat(IOSurfaceRef);
 struct NmbTextureDescriptor {uint64_t format,usage,swizzle;};
-enum {MTLTextureUsageShaderWrite=2,MTLTextureUsageRenderTarget=4};
+enum {MTLTextureUsageShaderRead=1,MTLTextureUsageShaderWrite=2,MTLTextureUsageRenderTarget=4};
 @interface MTLTextureDescriptor : NSObject
 @property NSUInteger pixelFormat,width,height;
 @end
@@ -122,7 +122,7 @@ enum {MTLStencilOperationKeep=0,MTLCompareFunctionAlways=7};
 typedef enum : NSUInteger {MTLPrimitiveTypeTriangle=3,MTLPrimitiveTypeLineStrip=2,MTLPrimitiveTypeTriangleStrip=4} MTLPrimitiveType;
 typedef enum : NSUInteger {MTLIndexTypeUInt16=0,MTLIndexTypeUInt32=1} MTLIndexType;
 typedef enum : NSUInteger {MTLTextureType2D=2,MTLTextureType2DArray=3,MTLTextureType2DMultisample=4,MTLTextureType2DMultisampleArray=8} MTLTextureType;
-enum {MTLResourceStorageModeShared=0};
+enum {MTLResourceStorageModeShared=0,MTLResourceStorageModePrivate=2<<4,MTLResourceStorageModeMemoryless=3<<4,MTLResourceStorageModeMask=0xf<<4};
 @protocol MTLBuffer
 @property(readonly) void *contents; @property(readonly) NSUInteger length;
 @end
