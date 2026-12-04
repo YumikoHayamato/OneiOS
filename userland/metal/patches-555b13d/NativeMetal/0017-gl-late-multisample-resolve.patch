@@ -19,9 +19,11 @@ has ended (the render encoder's endEncoding) each is done on the same command bu
 The draw reads the attachment as a texture, which the bridge allows only for a texture made with ShaderRead (metal2vulkan
 binding_view: UndeclaredTextureUsage); the renderer may make a multisampled renderbuffer for rendering alone (memoryless on
 Apple's GPUs, where the resolve happens in tile memory). So in a GL process a multisampled colour texture is made with
-ShaderRead added (textureDescriptor; not depth or stencil, not one still memoryless with oneios-msaa=1): its Vulkan image
-gets the sampled usage beside the attachment's; programs.log says the first two ("... made readable too, for its late
-resolve").
+ShaderRead added (textureDescriptor; not depth or stencil), and a memoryless one private (with one sample per texture the
+base does so already; with oneios-msaa=1 it would keep nothing past its pass): its Vulkan image gets the sampled usage
+beside the attachment's; programs.log says the first two ("... made readable too, for its late resolve"). run-gl5: the
+renderer's depth renderbuffers were made ShaderRead | RenderTarget already (glProgramSwizzle's lines); the colour ones'
+usage was not logged.
 The draw's pass is an ordinary one (no OpenGL mode, nothing of 0015 applies to it): its target is owned by the command buffer
 and, over an IOSurface (a CAEAGLLayer's drawable), counted among the surfaces it writes, as every attachment is; the copy goes
 through the blit encoder, which does the same for its destination. The log (programs.log) says for the first six resolves
@@ -46,7 +48,7 @@ read in any other process; the usage added only to a GL process's multisampled c
 done, as before, with its reason in the log.
 
 diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
-index 9566f13..f00859f 100755
+index 9566f13..164dac2 100755
 --- a/NativeBridgeMetalFrontend.mm
 +++ b/NativeBridgeMetalFrontend.mm
 @@ -1662,6 +1662,10 @@ static bool textureDescriptor(MTLTextureDescriptor *d,NmbTextureDescriptor *out)
@@ -54,8 +56,8 @@ index 9566f13..f00859f 100755
     out->options=(out->options&~MTLResourceStorageModeMask)|MTLResourceStorageModePrivate;
   }
 + {// OneiOS (NativeMetal 0017): a GL app's multisampled colour attachment is readable too, for its late resolve's draw
-+  uint64_t glProgramResolveUsage(uint64_t,uint64_t,uint64_t,uint64_t);
-+  out->usage=glProgramResolveUsage(out->format,out->usage,(uint64_t)d.sampleCount,out->options);
++  uint64_t glProgramResolveUsage(uint64_t,uint64_t,uint64_t,uint64_t *);
++  out->usage=glProgramResolveUsage(out->format,out->usage,(uint64_t)d.sampleCount,&out->options);
 + }
   if(isPvrtc(out->format)) {
    static std::atomic<bool> told;
@@ -114,7 +116,7 @@ index 9566f13..f00859f 100755
   // one line for each kind of pass (the target's kind, what yInvert says, what is done), and the process's first eight passes
   static std::atomic<uint32_t> kinds{0};
   static std::atomic<int> first{0};
-@@ -6309,6 +6309,202 @@ uint64_t glProgramPassFacts(id encoder) {
+@@ -6309,6 +6309,204 @@ uint64_t glProgramPassFacts(id encoder) {
   if(!gGLPasses.load(std::memory_order_relaxed))return 0;
   return [(NSNumber *)objc_getAssociatedObject(encoder,&kGLPassKept) unsignedLongLongValue];
  }
@@ -145,17 +147,19 @@ index 9566f13..f00859f 100755
 +}
 +// The usage a texture is made with (textureDescriptor): a GL process's multisampled colour attachment also ShaderRead, which
 +// the resolve's draw reads it by (the bridge binds no texture for reading that was made without it); the renderer may make
-+// it for rendering alone (memoryless on Apple's GPUs: the resolve then happens in the tile memory, which this GPU does not
-+// have; with one sample per texture, the default, it is made private). Not for depth and stencil formats (250..262: no
-+// late resolve of them), a texture still memoryless (oneios-msaa=1: Metal takes no other usage with it), or with
-+// oneios-gl-resolve=0.
-+uint64_t glProgramResolveUsage(uint64_t format,uint64_t usage,uint64_t samples,uint64_t options) {
-+ if(samples<=1 || !(usage&MTLTextureUsageRenderTarget) || (usage&MTLTextureUsageShaderRead))return usage;
-+ if((options&MTLResourceStorageModeMask)==MTLResourceStorageModeMemoryless || (format>=250 && format<=262))return usage;
++// it for rendering alone. A memoryless one (Apple's GPUs resolve it in their tile memory, within the pass) is made private
++// too: with one sample per texture (the default) textureDescriptor did so already; with oneios-msaa=1 it would keep nothing
++// past its pass, and the resolve comes after it. Not for depth and stencil formats (250..262: no late resolve of them), or
++// with oneios-gl-resolve=0. (run-gl5: the renderer's depth renderbuffers were made ShaderRead | RenderTarget already.)
++uint64_t glProgramResolveUsage(uint64_t format,uint64_t usage,uint64_t samples,uint64_t *options) {
++ if(samples<=1 || !(usage&MTLTextureUsageRenderTarget) || (format>=250 && format<=262))return usage;
++ const bool memoryless=(*options&MTLResourceStorageModeMask)==MTLResourceStorageModeMemoryless;
++ if((usage&MTLTextureUsageShaderRead) && !memoryless)return usage;
 + if(!glProgramResolveOn() || !glProgramProcess())return usage;
++ if(memoryless)*options=(*options&~(uint64_t)MTLResourceStorageModeMask)|MTLResourceStorageModePrivate;
 + static std::atomic<int> told{0};
-+ if(told.fetch_add(1)<2)glProgramNote([NSString stringWithFormat:@"a multisampled colour attachment (Metal format %llu, %llu samples asked, usage %#llx) made readable too, for its late resolve",
-+                                       (unsigned long long)format,(unsigned long long)samples,(unsigned long long)usage]);
++ if(told.fetch_add(1)<2)glProgramNote([NSString stringWithFormat:@"a multisampled colour attachment (Metal format %llu, %llu samples asked, usage %#llx%s) made readable too, for its late resolve",
++                                       (unsigned long long)format,(unsigned long long)samples,(unsigned long long)usage,memoryless?", memoryless: made private":""]);
 + return usage|MTLTextureUsageShaderRead;
 +}
 +// What a GL pass keeps for a resolve named at its end: its colour attachments (NSNull where none) with their levels and
@@ -283,7 +287,7 @@ index 9566f13..f00859f 100755
 +  return;
 + }
 + if(r.sourceSlice){glProgramSayResolve(destination,r.inverted,@"NOT DONE: an attachment's array slice other than 0");return;}
-+ // (the bridge would refuse to bind it: a texture made before the process was known as GL's, or one still memoryless)
++ // (the bridge would refuse to bind it: a texture made before the process was known as GL's)
 + if(!(source.usage&MTLTextureUsageShaderRead)){glProgramSayResolve(destination,r.inverted,@"NOT DONE: its attachment was made without ShaderRead");return;}
 + NSString *why=nil;
 + id<MTLRenderPipelineState> pipeline=glProgramResolvePipeline(destination.pixelFormat,source.sampleCount>1,&why);
