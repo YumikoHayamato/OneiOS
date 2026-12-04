@@ -1121,11 +1121,13 @@ pub fn boot_script_with(l: &Label, seconds: u32, thp: bool, sha: &str, disks: Op
         // The pool's node, as crosvm names it (aarch64/src/fdt.rs: the address in lowercase hex, no 0x); a shared-RAM
         // VM has none, and its tree's shim_handoff node says crosvm made that kind
         // (read once the file is whole: its size is the header's totalsize; a check of a file crosvm was still writing found no
-        // shim_handoff node and stopped a good 4 GiB VM, full1)
+        // shim_handoff node and stopped a good 4 GiB VM, full1; 04/12 run-gl1b and run-gl4: a whole tree still without the
+        // node stopped good 5632/5120 VMs, so the node is looked for again for up to 5 s before the VM is stopped)
         pool_check = if l.shared {
             "fdt_whole() { set -- $(od -An -tu1 -j4 -N4 $D/fdt.dtb 2>/dev/null); [ $# = 4 ] && [ $(( ($1 << 24) | ($2 << 16) | ($3 << 8) | $4 )) = \"$(wc -c < $D/fdt.dtb | tr -d ' ')\" ]; }\nt=0\nwhile [ $t -lt 100 ] && ! fdt_whole && kill -0 $pid 2>/dev/null; do sleep 0.1 2>/dev/null || sleep 1; t=$((t + 1)); done\n\
              sleep 0.1 2>/dev/null\n\
              if kill -0 $pid 2>/dev/null; then\n  \
+             n=0; while ! grep -q -F shim_handoff@ $D/fdt.dtb && [ $n -lt 50 ] && kill -0 $pid 2>/dev/null; do sleep 0.1 2>/dev/null || sleep 1; n=$((n + 1)); done\n\
              if grep -q -F shim_handoff@ $D/fdt.dtb; then echo \"pool: crosvm's shared-RAM VM (its tree has the shim's handoff page): the disks' windows are plain RAM\"; \
              else echo \"pool: crosvm's tree has no shim_handoff node: not the shared-RAM VM, stopped before the kernel's disks start\"; pool=bad; touch $D/stop.request; fi\n\
              {drm}fi\n"
