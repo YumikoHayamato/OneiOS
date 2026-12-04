@@ -52,6 +52,25 @@ NOT done, seen in the same code: OpenGL mode's clip space. The renderer gives a 
 ((near + far) / 2, far), which maps GL's z of -w..w to near..far; Metal clips z below 0, so what a 3D GL app draws in the
 near half of its depth range is clipped away here (a 2D app's z of 0 is kept). The pipeline's alpha test, logic
 operation and point smoothing (ES 1) are not read either.
+Third round (run-gl2, 2026-12-04: GL Probe v12 all right, Delta upright; Geometry Dash and Hill Climb Racing still black with
+no program made and no pass begun in their processes, so their logs did not exist). What a GL context asks before its
+first program now has answers or a line in the log:
+(1) from the process's first GL context (the queue the renderer asks with a descriptor; 0013's answer, which this patch
+now edits) the log holds every call the plug-in has no answer for, once each (the renderer sends 227 selectors; GL
+Probe saw only those to the classes it watched), the first textures made and each one refused, each texture over an
+IOSurface refused (a CAEAGLLayer's drawable in a format the import does not take), and the first eight passes with
+their formats, samples and depth and stencil attachments;
+(2) -[MTLResource isComplete] (textures, buffers): whether no command buffer in flight uses the resource, the question
+waitUntilComplete already asks; unanswered it was NO for ever, so every glTexSubImage2D went the staged way and
+glGenerateMipmap through a private blit call that has no answer (no mipmaps);
+(3) the blit encoder's copyFromTexture:...toTexture:...options:, which the renderer copies textures with
+(glCopyTexImage2D, glBlitFramebuffer) and which was dropped unanswered;
+(4) the depth/stencil state's readsDepth, writesDepth, readsStencil, writesStencil (from its descriptor), which the
+renderer asks to know which attachments a pass uses; setDepthCleared, setStencilCleared (no-ops);
+(5) a multisampled framebuffer's resolve named at the pass's end (setColorResolveTexture:...): NOT done (the bridge
+has no call for it), said in the log.
+Which of these, if any, is what stops the two games is not known: none of their processes left a trace.
+Applies only after: 0013-opengl-es-renderer-calls.patch
 Switch: oneios-gl-programs=0 (ONEIOS_GL_PROGRAMS=0) leaves the functions Apple's, as before the patch. oneios-gl-dump=1
 (ONEIOS_GL_DUMP=1), a diagnostic: every program's IR, module text and AIR are written to the process's temporary directory
 (oneios-gl/<digest>.glir, .ll, .air); the first eight programs the bridge refuses are written without it.
@@ -60,14 +79,62 @@ in the app (libGLVMPlugin, GPUCompiler's libLLVM and libGPUCompiler are loaded i
 cache), and a stream it cannot read aborts the process as it would abort Apple's compiler service; the stream is the one
 GLEngine wrote in the same process. Programs with uniforms read through the buffer argument compile in the same check
 (a hand-made variant); textures, varyings and discard are not seen yet: a refusal is logged with the translator's reason and
-the program is written out. Removable: yes (ONEIOS_METAL_SKIP=opengl-es-programs); independent of 0013 (which it needs to
-be of any use: without 0013 no GL context is made).
+the program is written out. Removable: yes (ONEIOS_METAL_SKIP=opengl-es-programs). After 0013 (it edits 0013's queue answer).
 
 diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
-index 56e6734..e055b48 100755
+index 56e6734..486f3bc 100755
 --- a/NativeBridgeMetalFrontend.mm
 +++ b/NativeBridgeMetalFrontend.mm
-@@ -3610,7 +3610,22 @@ static uint64_t encodeCommandOf(id object) {
+@@ -669,6 +669,10 @@ __attribute__((weak)) volatile uint32_t native_prime_scope;              // 0 no
+ }
+ static void refuseSurface(uint32_t step,IOSurfaceRef surface,MTLTextureDescriptor *d,NSUInteger plane,uint64_t offset,uint64_t row) {
+  gSurfaceRefusals++;
++ {// OneiOS (OpenGL ES programs): a GL app's are logged
++  void glProgramSurface(uint32_t,uint32_t,uint32_t,uint64_t,uint64_t);
++  glProgramSurface(step,surface?IOSurfaceGetPixelFormat(surface):0,d?(uint32_t)d.pixelFormat:0,d?d.width:0,d?d.height:0);
++ }
+  SurfaceRefusal r={step,surface?IOSurfaceGetPixelFormat(surface):0,surface?(uint32_t)IOSurfaceGetPlaneCount(surface):0,(uint32_t)plane,
+                    d?(uint32_t)d.pixelFormat:0,offset,row,surface?IOSurfaceGetAllocSize(surface):0,d?d.width:0,d?d.height:0,
+                    surface?IOSurfaceGetWidth(surface):0,surface?IOSurfaceGetHeight(surface):0,textureRotation(d),textureFlag(d,"framebufferOnly")};
+@@ -831,6 +835,7 @@ static void refreshConvertedYCbCr(id<MTLTexture> texture) {
+  }
+ }
+ static void noteFormat(uint32_t format,bool made) {
++ {void glProgramTexture(uint32_t,bool);glProgramTexture(format,made);}   // OneiOS (OpenGL ES programs): a GL app's are logged
+  std::lock_guard<std::mutex> lock(gProblemLock);
+  if(!made)gTextureRefusals++;
+  for(unsigned i=0;i<gFormatCount;i++)if(gFormats[i]==format)return;
+@@ -1169,6 +1174,7 @@ static NSMethodSignature *missingSignature(id self,SEL selector) {
+ // no return value (setting one traps in NSInvocation, SpringBoard crashed at launch) and a struct or double is answered with zeroes
+ // of its own size.
+ static void answerMissing(NSInvocation *invocation) {
++ {void glProgramMissing(NSInvocation *);glProgramMissing(invocation);}   // OneiOS (OpenGL ES programs): a GL app's are logged
+  const NSUInteger length=invocation.methodSignature.methodReturnLength;
+  if(!length)return;
+  alignas(16) unsigned char zero[256]={};
+@@ -1277,7 +1283,8 @@ static void waitForResource(id resource);
+ - (uint64_t)protectionOptions {return 0;} \
+ - (id<MTLHeap>)heap {return _parentHeap;} \
+ - (int)setOwnerWithIdentity:(unsigned)identity {(void)identity;return 46; /* KERN_NOT_SUPPORTED */} \
+-- (void)waitUntilComplete {waitForResource(self);}
++- (void)waitUntilComplete {waitForResource(self);} \
++- (BOOL)isComplete {bool glProgramResourceComplete(id);return glProgramResourceComplete(self);}   /* OneiOS (OpenGL ES programs) */
+ // What this process's Metal calls asked for and still hold, against what the runtime holds for them (nmb_memory_row): [0] textures of
+ // their own memory, [1] buffers of their own memory, [2] heaps; bytes (the runtime's size of each) and counts. Views, textures over
+ // buffers, heaps or IOSurfaces and no-copy buffers own no memory of their own and are not counted.
+@@ -2340,6 +2347,11 @@ static NBFunction *ciKernelFunction(NBLibrary *library,NSString *name) {
+ @end
+ @implementation NBDepthStencil
+ - (void)dealloc {DetailSpan timing(13,(uintptr_t)_handle);nmb_depth_stencil_release(_handle);}
++// OneiOS (OpenGL ES programs): which attachments the state uses, for AppleMetalGLRenderer (glProgramDepthStencilMade)
++- (BOOL)readsDepth {unsigned glProgramDepthStencilUse(id);return (glProgramDepthStencilUse(self)&1)!=0;}
++- (BOOL)writesDepth {unsigned glProgramDepthStencilUse(id);return (glProgramDepthStencilUse(self)&2)!=0;}
++- (BOOL)readsStencil {unsigned glProgramDepthStencilUse(id);return (glProgramDepthStencilUse(self)&4)!=0;}
++- (BOOL)writesStencil {unsigned glProgramDepthStencilUse(id);return (glProgramDepthStencilUse(self)&8)!=0;}
+ @end
+ 
+ // ---- indirect command buffers ----
+@@ -3610,7 +3622,33 @@ static uint64_t encodeCommandOf(id object) {
   if(gDrawStats)[self noteState:kDSDepth key:0 object:(__bridge const void *)state value:0];
   ENCODE([self check:nmb_render_set_depth_stencil(self.handle,state?[(NBDepthStencil *)state handle]:nullptr) what:"setDepthStencilState"]);
  }
@@ -77,6 +144,17 @@ index 56e6734..e055b48 100755
 +// setPrimitiveRestartEnabled: NO would turn off the restart index in strips, which stays on as in Metal (the bridge exports
 +// no call for it): only an app that draws the index 0xFFFF / 0xFFFFFFFF as a vertex differs.
 +- (void)setViewportTransformEnabled:(BOOL)enabled {(void)enabled;}
++// ... and at a pass's beginning and end: setDepthCleared and setStencilCleared change nothing that is drawn; a multisampled
++// framebuffer's resolve target named at the pass's end is not resolved into (glProgramLateResolve says so in the log).
++- (void)setDepthCleared {}
++- (void)setStencilCleared {}
++- (void)setColorResolveTexture:(id<MTLTexture>)texture slice:(NSUInteger)slice depthPlane:(NSUInteger)plane level:(NSUInteger)level atIndex:(NSUInteger)index {
++ (void)slice;(void)plane;(void)level;(void)index;void glProgramLateResolve(id,bool);glProgramLateResolve(texture,false);
++}
++- (void)setColorResolveTexture:(id<MTLTexture>)texture slice:(NSUInteger)slice depthPlane:(NSUInteger)plane level:(NSUInteger)level yInvert:(BOOL)invert
++                       atIndex:(NSUInteger)index {
++ (void)slice;(void)plane;(void)level;(void)index;void glProgramLateResolve(id,bool);glProgramLateResolve(texture,invert);
++}
 +- (void)setAlphaTestReferenceValue:(float)value {(void)value;}
 +- (void)setPrimitiveRestartEnabled:(BOOL)enabled {(void)enabled;}
  - (void)setViewport:(MTLViewport)v {
@@ -90,7 +168,7 @@ index 56e6734..e055b48 100755
   const std::array<double,6> values={v.originX,v.originY,v.width,v.height,v.znear,v.zfar};
   if(dumpMaybe(self.commandBuffer) && dumpShown(self.dumpDraws+1))dumpLine(self.commandBuffer,[NSString stringWithFormat:@"pass %u viewport %g,%g %gx%g depth %g..%g",self.commandBuffer.dumpPasses,
                                                   v.originX,v.originY,v.width,v.height,v.znear,v.zfar]);
-@@ -3631,6 +3646,14 @@ static uint64_t encodeCommandOf(id object) {
+@@ -3631,6 +3669,14 @@ static uint64_t encodeCommandOf(id object) {
   ENCODE([self check:nmb_render_set_scissors(self.handle,values.data(),count) what:"setScissorRects"]);
  }
  - (void)setScissorRect:(MTLScissorRect)r {
@@ -105,7 +183,7 @@ index 56e6734..e055b48 100755
   const std::array<uint64_t,4> values={r.x,r.y,r.width,r.height};
   [self noteScissor:&r count:1];
   if(dumpMaybe(self.commandBuffer) && dumpShown(self.dumpDraws+1))dumpLine(self.commandBuffer,[NSString stringWithFormat:@"pass %u scissor %lu,%lu %lux%lu",self.commandBuffer.dumpPasses,
-@@ -3646,7 +3669,13 @@ static uint64_t encodeCommandOf(id object) {
+@@ -3646,7 +3692,13 @@ static uint64_t encodeCommandOf(id object) {
   if(gDrawStats)[self noteState:kDSOther key:UINT32_MAX object:nullptr value:0];ENCODE([self check:nmb_render_set_raster(self.handle,cull.unsignedLongLongValue,winding.unsignedLongLongValue,fill.unsignedLongLongValue) what:"raster state"]);
  }
  - (void)setCullMode:(MTLCullMode)m {objc_setAssociatedObject(self,"cull",@(m),OBJC_ASSOCIATION_RETAIN);[self raster];}
@@ -120,7 +198,24 @@ index 56e6734..e055b48 100755
  - (void)setTriangleFillMode:(MTLTriangleFillMode)f {objc_setAssociatedObject(self,"fill",@(f),OBJC_ASSOCIATION_RETAIN);[self raster];}
  - (void)setDepthBias:(float)bias slopeScale:(float)slope clamp:(float)clamp {
   if(gDrawStats)[self noteState:kDSOther key:UINT32_MAX object:nullptr value:0];ENCODE([self check:nmb_render_set_depth_bias(self.handle,bias,slope,clamp) what:"setDepthBias"]);
-@@ -4523,6 +4552,9 @@ static void noteSampleBuffers(id attachments,const char *what) {
+@@ -3899,6 +3951,16 @@ static uint64_t encodeCommandOf(id object) {
+  if(![self icbs:NB_OBJECTS(b) count:1])return;
+  ENCODE([self check:nmb_blit_reset_icb(self.handle,[(NBIndirectCommandBuffer *)b handle],r.location,r.length,true) what:"optimizeIndirectCommandBuffer"]);
+ }
++// OneiOS (OpenGL ES programs): the form with options, which AppleMetalGLRenderer copies textures with (glCopyTexImage2D,
++// glBlitFramebuffer, its own copies) and which had no answer here, so those copies were dropped without a word. The options
++// choose depth or stencil of a combined texture; the copy below takes what the two textures' formats have.
++- (void)copyFromTexture:(id<MTLTexture>)s sourceSlice:(NSUInteger)ss sourceLevel:(NSUInteger)sl sourceOrigin:(MTLOrigin)so sourceSize:(MTLSize)z
++              toTexture:(id<MTLTexture>)d destinationSlice:(NSUInteger)ds destinationLevel:(NSUInteger)dl destinationOrigin:(MTLOrigin)dO
++                options:(MTLBlitOption)options {
++ (void)options;
++ [(id<MTLBlitCommandEncoder>)self copyFromTexture:s sourceSlice:ss sourceLevel:sl sourceOrigin:so sourceSize:z toTexture:d destinationSlice:ds
++                                 destinationLevel:dl destinationOrigin:dO];
++}
+ - (void)copyFromTexture:(id<MTLTexture>)s sourceSlice:(NSUInteger)ss sourceLevel:(NSUInteger)sl sourceOrigin:(MTLOrigin)so sourceSize:(MTLSize)z
+               toTexture:(id<MTLTexture>)d destinationSlice:(NSUInteger)ds destinationLevel:(NSUInteger)dl destinationOrigin:(MTLOrigin)dO {
+  if(![self textures:NB_OBJECTS(s,d) count:2])return;
+@@ -4523,6 +4585,9 @@ static void noteSampleBuffers(id attachments,const char *what) {
    }
    ((NBRenderEncoder *)made).passKey=(t0?(uint64_t)t0.pixelFormat:0)|((uint64_t)d.colorAttachments[0].loadAction<<16)|
     (uint64_t)([(id)t0 isKindOfClass:[NBTexture class]] && ((NBTexture *)t0).surface?1:0)<<18|big<<19;
@@ -130,7 +225,7 @@ index 56e6734..e055b48 100755
   }
   return made;
  }
-@@ -5573,6 +5605,341 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
+@@ -5573,6 +5638,426 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
  @protocol NBOriginalStitching
  - (NSString *)newDagStringWithGraphs:(NSArray<MTLFunctionStitchingGraph *> *)graphs;
  @end
@@ -301,6 +396,87 @@ index 56e6734..e055b48 100755
 + NSData *bytes=[[NSString stringWithFormat:@"%.3f %d %@\n",(double)nowUs()/1e6,getpid(),line] dataUsingEncoding:NSUTF8StringEncoding];
 + (void)!write(file,bytes.bytes,bytes.length);
 +}
++// What a GL app's context asks of the device before it has any program (run-gl2: Geometry Dash and Hill Climb Racing stayed
++// black with no program ever made and no pass begun, so nothing was written). From the first GL context of the process (the
++// renderer's command queue, asked with a descriptor) the log also holds: every call the plug-in has no answer for (once
++// each), the first textures made and every texture refused, every texture over an IOSurface refused, and the first passes.
++static std::atomic<uint32_t> gGLContexts{0};
++void glProgramContext(id descriptor) {
++ const uint32_t n=gGLContexts.fetch_add(1);
++ static const SEL gl=sel_registerName("isOpenGLQueue");
++ const char *said=![descriptor respondsToSelector:gl]?"not said":((BOOL (*)(id,SEL))objc_msgSend)(descriptor,gl)?"yes":"no";
++ if(n<8)glProgramNote([NSString stringWithFormat:@"context %u: its command queue is asked (an OpenGL queue: %s)",n+1,said]);
++}
++void glProgramMissing(NSInvocation *invocation) {
++ if(!gGLContexts.load(std::memory_order_relaxed))return;
++ static std::mutex lock;
++ static std::set<std::string> &seen=*new std::set<std::string>;
++ const char *owner=object_getClassName(invocation.target),*selector=sel_getName(invocation.selector);
++ const std::string key=std::string(owner?owner:"?")+" "+(selector?selector:"?");
++ {
++  std::lock_guard<std::mutex> guard(lock);
++  if(seen.size()>=128 || !seen.insert(key).second)return;
++ }
++ glProgramNote([NSString stringWithFormat:@"unanswered: -[%s] (the caller gets zero)",key.c_str()]);
++}
++void glProgramTexture(uint32_t format,bool made) {
++ if(!gGLContexts.load(std::memory_order_relaxed))return;
++ static std::atomic<int> told{0},refused{0};
++ if(made){if(told.fetch_add(1)<24)glProgramNote([NSString stringWithFormat:@"texture of Metal format %u made",format]);}
++ else if(refused.fetch_add(1)<32)glProgramNote([NSString stringWithFormat:@"texture of Metal format %u REFUSED: %@",format,lastError()]);
++}
++void glProgramSurface(uint32_t step,uint32_t surfaceFormat,uint32_t pixelFormat,uint64_t width,uint64_t height) {
++ if(!gGLContexts.load(std::memory_order_relaxed))return;
++ static std::atomic<int> told{0};
++ if(told.fetch_add(1)>=24)return;
++ char code[5]={(char)(surfaceFormat>>24),(char)(surfaceFormat>>16),(char)(surfaceFormat>>8),(char)surfaceFormat,0};
++ for(char &c:code)if(c && (c<32 || c>126))c='?';
++ glProgramNote([NSString stringWithFormat:@"texture over an IOSurface REFUSED at step %u: surface format '%s' (%#x), Metal format %u, %llux%llu",step,code,
++                surfaceFormat,pixelFormat,(unsigned long long)width,(unsigned long long)height]);
++}
++// -[MTLResource isComplete] (private): whether no command buffer still in flight uses the resource. The renderer asks before it
++// writes a texture's or a buffer's bytes in place (gldModifyTexSubImage, gldTestObject) and before it makes mipmaps on the CPU;
++// unanswered it was always NO: every write went the long way, and mipmaps through a private blit call that is not answered.
++// The same question waitUntilComplete asks (waitForResource), without the wait.
++bool glProgramResourceComplete(id resource) {
++ encodeDrain();   // every committed command buffer's uses recorded
++ NSArray *pending;@synchronized(gInFlight){pending=gInFlight.allObjects;}
++ for(NBCommandBuffer *commandBuffer in pending) {
++  int dependency=-1;
++  {
++   std::lock_guard<std::mutex> guard(gRuntimeHandleLock);
++   if([resource isKindOfClass:[NBBuffer class]])dependency=nmb_command_buffer_uses_buffer(commandBuffer.handle,[(NBBuffer *)resource handle]);
++   else if([resource isKindOfClass:[NBTexture class]])dependency=nmb_command_buffer_uses_texture(commandBuffer.handle,[(NBTexture *)resource handle]);
++   else dependency=0;
++  }
++  if(dependency!=0)return false;   // used, or not known: not complete
++ }
++ return true;
++}
++// _MTLDepthStencilState's readsDepth, writesDepth, readsStencil, writesStencil (private), which the renderer asks of each state
++// it sets (updateRenderDepthStencil) to know which attachments a pass uses: from the descriptor, kept on the state.
++static const char kGLDepthStencilUse=0;
++void glProgramDepthStencilMade(id state,MTLDepthStencilDescriptor *d) {
++ auto writes=[](MTLStencilDescriptor *f) {
++  return f && f.writeMask && (f.stencilFailureOperation!=MTLStencilOperationKeep || f.depthFailureOperation!=MTLStencilOperationKeep ||
++                              f.depthStencilPassOperation!=MTLStencilOperationKeep);
++ };
++ auto reads=[](MTLStencilDescriptor *f){return f && f.stencilCompareFunction!=MTLCompareFunctionAlways;};
++ const bool stencilWritten=writes(d.frontFaceStencil) || writes(d.backFaceStencil);
++ const bool stencilRead=stencilWritten || reads(d.frontFaceStencil) || reads(d.backFaceStencil);
++ const unsigned use=(d.depthCompareFunction!=MTLCompareFunctionAlways?1u:0u)|(d.depthWriteEnabled?2u:0u)|(stencilRead?4u:0u)|(stencilWritten?8u:0u);
++ objc_setAssociatedObject(state,&kGLDepthStencilUse,@(use),OBJC_ASSOCIATION_RETAIN);
++}
++unsigned glProgramDepthStencilUse(id state) {return [(NSNumber *)objc_getAssociatedObject(state,&kGLDepthStencilUse) unsignedIntValue];}
++// A multisampled GL framebuffer's resolve target, which the renderer names at the pass's end (the private
++// setColorResolveTexture:... of the encoder): the bridge has no call for a resolve named that late, so it is not done, and
++// what such an app draws does not reach its drawable. Said in the log.
++void glProgramLateResolve(id texture,bool inverted) {
++ static std::atomic<int> told{0};
++ if(told.fetch_add(1)<4)
++  glProgramNote([NSString stringWithFormat:@"a pass's multisample resolve into a %lux%lu texture%s is asked at its end: NOT DONE here",
++                 (unsigned long)[(id<MTLTexture>)texture width],(unsigned long)[(id<MTLTexture>)texture height],inverted?" (inverted)":""]);
++}
 +// How many GL programs this process has had made here: what tells a GL app from every other client of the plug-in.
 +static std::atomic<uint32_t> gGLPrograms{0};
 +static const char kGLProgramKept=0;   // its address: the key a function keeps its program under
@@ -360,13 +536,17 @@ index 56e6734..e055b48 100755
 + objc_setAssociatedObject(encoder,&kGLPassKept,@(height|(uint64_t)mirrored<<32|(uint64_t)surface<<33),OBJC_ASSOCIATION_RETAIN);
 + // Metal's default winding, the other way: an app that culls sets its own after this
 + if(mirrored)[(id<MTLRenderCommandEncoder>)encoder setFrontFacingWinding:MTLWindingClockwise];
-+ // one line for each kind of pass (the target's kind, what yInvert says, what is done)
++ // one line for each kind of pass (the target's kind, what yInvert says, what is done), and the process's first eight passes
 + static std::atomic<uint32_t> kinds{0};
++ static std::atomic<int> first{0};
 + const uint32_t kind=1u<<((surface?4:0)|(answers?2:0)|(inverted?1:0));
-+ if(!(kinds.fetch_or(kind)&kind))
-+  glProgramNote([NSString stringWithFormat:@"pass on a %lux%llu target %s: yInvert %s -> %s",(unsigned long)[(id<MTLTexture>)target width],
-+                 (unsigned long long)height,surface?"over an IOSurface":"of its own",!answers?"not a property here":inverted?"YES":"NO",
-+                 mirrored?"mirrored top to bottom":"drawn as set"]);
++ const bool fresh=!(kinds.fetch_or(kind)&kind);
++ if(fresh || first.fetch_add(1)<8)
++  glProgramNote([NSString stringWithFormat:@"pass on a %lux%llu target %s (format %lu, %lu sample(s), load %lu, depth format %lu, stencil format %lu): yInvert %s -> %s",
++                 (unsigned long)[(id<MTLTexture>)target width],(unsigned long long)height,surface?"over an IOSurface":"of its own",
++                 (unsigned long)[(id<MTLTexture>)target pixelFormat],(unsigned long)[(id<MTLTexture>)target sampleCount],(unsigned long)attachment.loadAction,
++                 (unsigned long)d.depthAttachment.texture.pixelFormat,(unsigned long)d.stencilAttachment.texture.pixelFormat,
++                 !answers?"not a property here":inverted?"YES":"NO",mirrored?"mirrored top to bottom":"drawn as set"]);
 +}
 +// A GL pass's facts (glProgramPass), 0 for any other encoder: one atomic read in a process without GL passes.
 +uint64_t glProgramPassFacts(id encoder) {
@@ -472,7 +652,19 @@ index 56e6734..e055b48 100755
  @interface NBDeviceMethods : NSObject
  @end
  static void fillBaseLimits(id device);
-@@ -5930,6 +6297,25 @@ static void reportUnreadableLibrary(NSString *path) {
+@@ -5718,7 +6203,10 @@ static void fillBaseLimits(id device);
+ // its GLDFramebufferRec::updateState sums the colour attachments' bits per pixel and refuses them above maxFramebufferStorageBits
+ // (the inherited _MTLDevice one is 0: every framebuffer GL_FRAMEBUFFER_UNSUPPORTED). 1024 = eight RGBA32 attachments: this GPU has
+ // no tile memory budget of its own.
+-- (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(MTLCommandQueueDescriptor *)d {(void)d;return [(id<MTLDevice>)self newCommandQueue];}
++- (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(MTLCommandQueueDescriptor *)d {
++ {void glProgramContext(id);glProgramContext(d);}   // OneiOS (OpenGL ES programs): the process has a GL context from here on
++ return [(id<MTLDevice>)self newCommandQueue];
++}
+ - (NSUInteger)maxFramebufferStorageBits {return 1024;}
+ - (id<MTLCommandQueue>)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)count {
+  NmbQueue *handle=nmb_queue_new_with_max_command_buffer_count(gDevice,count);
+@@ -5930,6 +6418,25 @@ static void reportUnreadableLibrary(NSString *path) {
    if(handler)handler(library,error);
   });
  }
@@ -498,7 +690,7 @@ index 56e6734..e055b48 100755
  // Function stitching (Core Image makes its kernels so: a DAG of ci_stdlib_stitchable's functions with builtin and buffer nodes) is the
  // front end's request 14, as Metal's own MTLLibraryBuilder writes it: u32 fourcc tags, 'dag ' and the graphs' DAG text NUL-terminated,
  // 'numf' and the u32 count of functions, then for each function 'bitc', the u32 size and its wrapped bitcode. The reply is a metallib
-@@ -6139,6 +6525,8 @@ static void computeRefused(id<MTLFunction> function,NSString *why) {
+@@ -6139,6 +6646,8 @@ static void computeRefused(id<MTLFunction> function,NSString *why) {
        (unsigned long)d.fragmentLinkedFunctions.functions.count,(unsigned long)d.fragmentLinkedFunctions.privateFunctions.count,
        [names componentsJoinedByString:@","],(unsigned long)d.fragmentPreloadedLibraries.count,gStitchMade.load(),
        gStitchMade.load()+gStitchFailed.load(),gCompilerLoaded];
@@ -507,3 +699,11 @@ index 56e6734..e055b48 100755
    static std::atomic<int> told{0};
    if(told.fetch_add(1)<64)NBLOG(@"native-metal: render pipeline refused: %@",why);else noteProblem([@"render pipeline: " stringByAppendingString:why]);
    if(error)*error=nbError([@"render pipeline: " stringByAppendingString:why]);
+@@ -6285,6 +6794,7 @@ static uint64_t icbFlag(id d,const char *name,bool fallback) {
+  NmbDepthStencil *handle=nmb_depth_stencil_new(gDevice,&s);
+  if(!handle){NBLOG(@"native-metal: depth/stencil state refused: %@",lastError());return nil;}
+  NBDepthStencil *state=[NBDepthStencil new];state.handle=handle;
++ {void glProgramDepthStencilMade(id,MTLDepthStencilDescriptor *);glProgramDepthStencilMade(state,d);}   // OneiOS (OpenGL ES programs)
+  if(dumpDescribes())state.dumpInfo=[NSString stringWithFormat:@"compare %lu write %d%@",(unsigned long)d.depthCompareFunction,d.depthWriteEnabled,
+                                       d.frontFaceStencil.stencilCompareFunction!=MTLCompareFunctionAlways || d.frontFaceStencil.depthStencilPassOperation?@" stencil":@""];
+  return (id<MTLDepthStencilState>)state;
