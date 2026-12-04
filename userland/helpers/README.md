@@ -11,9 +11,54 @@ Linux, linked against the guest's iOS 27 stubs and signed by `scripts/ios/ios-si
 | `oneios-bootstat.c` | Prints `ONEIOS-GUEST stage=...` on the console as backboardd and SpringBoard come up, then lock and screen changes | the same |
 | `oneios-seed.c` | First start: unpacks the image set's `data.seed` (pax tar) into the new, empty Data volume as root: owners, modes, links, extended attributes; marks the volume with the seed's SHA-256. Refuses paths that leave the volume | the same |
 | `oneios-mg.c` | Asks MobileGestalt for the identity and checks it against `identity.expect` (iPhone, 1440x3120, the image's scale) | none: needs CoreFoundation |
+| `oneios-oslog.c` | iOS's unified log, live (diagnosticd's stream), filtered by `oslog.conf` into `log/syslog.log` (rotated at 20 MB to `.1`) and a few lines on the console: errors and faults of every process, launchd, runningboardd, amfid, FrontBoard, dyld, and every line that names an app Yumi Installer installed. Below | `tests/oslog-host.sh` (cc build, entries from stdin) |
 
 `roottweak apply --helpers DIR` installs every signed Mach-O of DIR in `/private/var/oneios/bin` and lists its
 CDHash in `owner-trust.json`. The guest runs a binary only if the kernel's owner trust cache has that hash.
+
+## The live log: `oneios-oslog` (service `oslog`)
+
+Why: an app that dies at launch may leave no crash report and nothing on the console (Discord, 2026-12-02/03: the
+kernel never even exec'd it). What launchd, runningboardd and FrontBoard said about it is in iOS's unified log, which
+the persisted store keeps only in part and the PC reads only after the session (`oneios-tool ioslog`).
+
+What: a root service that asks diagnosticd for the live stream of every process (LoggingSupport's
+`os_activity_stream_for_pid(-1, ...)`, the SPI LLDB's debugserver used; entitlement
+`com.apple.private.logging.stream`, which 24A446's diagnosticd checks) and writes the lines its filter keeps:
+
+```
+2026-12-03 14:13:05.123 E * runningboardd[32] (RunningBoard) [com.apple.runningboard:job] the message
+```
+(time it came, level N/I/D/E/F or `?`, `*` = an app or `match=` named it, process[pid], (library), [subsystem:category]).
+
+- **Filter** `oslog.conf` (shipped beside the helper; the guest reads `/private/var/ngpu/etc/oslog.conf`, read again
+  when it changes; without it the same rules are built in): `level=error` for every process; every line of launchd,
+  runningboardd, amfid, ReportCrash, the kernel and SpringBoard, of FrontBoard and dyld in any process; `apps=1`: the
+  bundle id, name and executable of every app in Yumi Installer's records (`/private/var/oneios/yumi-installer/installed`,
+  read again when it changes) and every line of the app's own process; `match=discord` (2026-12-03's case, also when
+  the bundle id is `<private>`); `match=`, `drop=`, `info=1`/`debug=1`, `console=`. The head of `oneios-oslog.c` lists
+  every key.
+- **Output** `/private/var/oneios/log/syslog.log`, written once a second (an app line at once), fsync every 5 s,
+  rotated to `syslog.log.1` at 20 MB (40 MB at most). App lines also go to the console (`oslog: ...`, at most 20 a
+  second; the rest is counted). Status (start, the stream's events, the self-test, counts every 10 minutes) in
+  `log/oslog.log`; `ONEIOS-OSLOG ...` lines on the console at start and on failures.
+- **Levels:** the entry's level byte is found at start by a self-test (one default and one error line of its own);
+  the status says which place won, or that the levels are `?` (then `level=` keeps nothing; the other rules still
+  work; `level_byte=N` in the filter forces one of the four places the status line prints; the status also dumps
+  both self-test lines' raw bytes, to read the place off it if none of the four fits).
+- **Cost:** no info/debug lines unless asked; the filter takes well under a microsecond an entry on the PC
+  (200,000 entries in 0.13 s with the writing); diagnosticd does the decoding work for every process while the
+  stream is open, so the service is for debugging sessions (`enable=0` in the filter stops the stream).
+- **Deploy (now):** through the addon, `appinst-test/mk3-syslog.py`: `bin/oneios-oslog`, `etc/oslog.conf`,
+  `oneios/services.d/oslog.conf` (`arg=/private/var/ngpu/bin/oneios-oslog`, `-c /private/var/ngpu/etc/oslog.conf`,
+  keepalive, throttle 30, bootstrap) and `oneios/enabled/oslog`. The service must not be named `syslog`: oneios-init
+  would open `log/syslog.log` for its stdout. Read it after a session with the `oneios-boot` skill's
+  `read-data.sh DEST /oneios/log`.
+- **Checked:** the host test (`sh userland/tests/oslog-host.sh`: filter, app names, format, drop, console rate, cut,
+  rotation, refused filter files). The stream's symbols, the entry's layout (type encoding of LoggingSupport's stream
+  block, `_Static_assert`s in the source) and diagnosticd's entitlement were read from 24A446's own files.
+  **Not checked:** a run in the guest (the first is the next session: look for `ONEIOS-OSLOG up` and
+  `ONEIOS-OSLOG self-test ok` on the console).
 
 ## A debug shell
 
