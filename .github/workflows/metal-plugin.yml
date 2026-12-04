@@ -2,7 +2,9 @@
 # for an owner who has no Linux iPhoneOS SDK (no Apple ID for the Xcode .xip).
 #
 # Apple's files never leave the runner: the SystemOS image is fetched from Apple's CDN into inputs/, the iOS 27 stubs
-# are made from it into out/ios27-tbd, and both are deleted at the end. The only output is this project's own code,
+# are made from it into out/ios27-tbd, and both are deleted at the end. The Actions cache holds only encrypted entries (the
+# stubs, and the plug-in's Turnip and Rust bridge builds, which are compiled against them), with the same key; the
+# decrypted copies and the build tree (out/metal) are deleted at the end too. The only output is this project's own code,
 # built: out/userland/NativeAdrenoMetal.{bundle,gpuaddon,build.json} and out/userland/helpers, packed and encrypted with the repository secret
 # METAL_ARTIFACT_KEY (openssl AES-256-CBC, PBKDF2), kept one day. On the PC:
 #   gh run download RUN -n metal-plugin -D DIR
@@ -10,24 +12,34 @@
 name: metal plug-in and helpers (macOS)
 # workflow_dispatch needs the file on the default branch; a push to ci/metal-plugin runs it from any branch:
 #   git push -f origin HEAD:ci/metal-plugin
-# The plug-in carries OneiOS's patches (userland/metal/patches*, docs/gpu.md 7.1 and 7.2); the step "Metal plug-in" prints the
-# ones taken. A push builds them all; "[metal-skip: NAME ...]" in the pushed commit's message, or the dispatch input skip,
-# leaves some out (ONEIOS_METAL_SKIP of userland/metal/build.sh; the word screenrec leaves ScreenRecord.inc out).
-# The stack (ONEIOS_METAL_STACK, docs/gpu.md 7.2): 555b13d unless the dispatch input stack, or "[metal-stack: 624bab3]" in the
-# FIRST LINE of the pushed commit's message, asks for take18's (NativeMetal b0d6a07, metal2vulkan 624bab3), the fallback.
-# (The first line only: run 46049251449 built the fallback because its commit's body explained this very tag.)
-#   git push origin HEAD:ci/metal-upgrade      (the branch of the 555b13d stack; no force needed while it only grows)
+# The plug-in carries OneiOS's patches (userland/metal/patches*, docs/gpu.md 7.1 and 7.2); the step "Metal plug-in, staged
+# sources and cache keys" prints the ones taken and the step "Metal plug-in" the build record. A push builds them all;
+# "[metal-skip: NAME ...]" in the pushed commit's message, or the dispatch input skip, leaves some out (ONEIOS_METAL_SKIP of
+# userland/metal/build.sh; the word screenrec leaves ScreenRecord.inc out).
+# The stack (ONEIOS_METAL_STACK, docs/gpu.md 7.2): 555b13d (take24's: NativeMetal 935c468, metal2vulkan 555b13d) unless the
+# dispatch input stack, or "[metal-stack: 624bab3]" in the FIRST LINE of the pushed commit's message, asks for take18's
+# (NativeMetal b0d6a07, metal2vulkan 624bab3), the fallback. (The first line only: run 46049251449 built the fallback
+# because its commit's body explained this very tag. For the same reason a commit message that only talks about these
+# tags, or about the helpers-only one below, must not spell them with their brackets.)
 # OneiOS's own apps (userland/apps: 2048, OneiOS Bench, the registrar) are built on every run into the separate artifact
-# oneios-apps (encrypted the same way). On ci/apps the Metal plug-in is left out unless the pushed commit's message
-# says "[with-metal]"; "[apps-only]" leaves it out on any branch.
+# oneios-apps (encrypted the same way). On ci/apps the Metal plug-in is left out unless the pushed commit's message says
+# so with the with-metal tag; the apps-only tag leaves it out on any branch, as the helpers-only one does.
 on:
   push:
-    branches: ['ci/metal-plugin', 'ci/metal-upgrade', 'ci/apps']
+    # ci/appinst-std: the same build on a standard GitHub macOS runner (free minutes) instead of the xcode-27 larger
+    # runner; ci/appinst-intel: an Intel one (macos-15-intel), when GitHub is short of macOS arm64 runners (2026-12-01:
+    # "capacity constraints", every standard arm64 job cancelled in the queue); ci/metal-upgrade: the take22-25 plug-in's
+    # branch (xcode-27, as ci/metal-plugin)
+    # ci/apps: OneiOS's own apps; the plug-in is left out there unless the pushed commit's message says "[with-metal]"
+    branches: ['ci/metal-plugin', 'ci/metal-upgrade', 'ci/apps', 'ci/appinst', 'ci/appinst-std', 'ci/appinst-intel']
   workflow_dispatch:
     inputs:
       xcode:
         description: 'Xcode on the runner (the Mac build host of 2026-11-12 used 27.2)'
         default: '27.2'
+      runner:
+        description: 'runs-on: xcode-27 (larger runner) or a standard image such as macos-26'
+        default: 'xcode-27'
       skip:
         description: 'OneiOS patches to leave out (ONEIOS_METAL_SKIP: names of userland/metal/patches*, blank-separated)'
         default: ''
@@ -41,13 +53,33 @@ defaults:
     shell: bash  # -eo pipefail: a failure inside a pipe stops the step
 jobs:
   metal:
-    runs-on: xcode-27
+    runs-on: ${{ (github.ref_name == 'ci/appinst-std' && 'macos-26') || (github.ref_name == 'ci/appinst-intel' && 'macos-15-intel') || inputs.runner || 'xcode-27' }}
     timeout-minutes: 120
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ inputs.xcode || '27.2' }}.app/Contents/Developer
       P: profiles/ios-27.0.1-iPhone18,2.toml
+      # "[helpers-only]" or "[apps-only]" in the pushed commit's message skips the Metal plug-in (its steps test
+      # env.PLUGIN); so does the branch ci/apps, unless the message says "[with-metal]"
+      PLUGIN: ${{ !contains(github.event.head_commit.message, '[helpers-only]') && !contains(github.event.head_commit.message, '[apps-only]') && (github.ref_name != 'ci/apps' || contains(github.event.head_commit.message, '[with-metal]')) }}
+      # The plug-in's build tree, the same folder for both stacks (build.sh's own default is out/metal-555b13d or
+      # out/metal; a relative METAL_WORK is taken from the folder build.sh is run in, the checkout): the cache steps below
+      # pack from it and unpack into it, and the last step removes it
+      METAL_WORK: out/metal
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Xcode on this runner (a standard image may carry another 27.x than the pinned one)
+        run: |
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          if [ ! -d "$DEVELOPER_DIR" ]; then
+            # (|| true: with -o pipefail a glob with no match fails the ls and the step)
+            # the newest 27.x; else the newest 26.x: its iPhoneOS 26 SDK gives the headers, the link is against the
+            # guest's own iOS 27 stubs (out/ios27-tbd) and the target stays arm64e-apple-ios27.0 (scripts/ios/env.sh)
+            x=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1 || true)
+            [ -n "$x" ] || x=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)
+            [ -n "$x" ] || { echo "no Xcode 27 or 26 on this runner (above)" >&2; exit 1; }
+            echo "DEVELOPER_DIR=$x/Contents/Developer" >> "$GITHUB_ENV"
+            echo "using $x instead of $DEVELOPER_DIR"
+          fi
       - name: The key is set
         env:
           KEY: ${{ secrets.METAL_ARTIFACT_KEY }}
@@ -59,42 +91,74 @@ jobs:
           brew install ninja glslang shaderc spirv-tools bison llvm rsync zstd uv
           uv pip install --system --break-system-packages --python "$(command -v python3)" meson mako pyyaml packaging
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
-      - name: Plan (Metal plug-in or not)
-        id: plan
-        env:
-          HEAD_MESSAGE: ${{ github.event.head_commit.message || '' }}
-          REF: ${{ github.ref_name }}
-        run: |
-          metal=true
-          case "$HEAD_MESSAGE" in *'[helpers-only]'*|*'[apps-only]'*) metal=false ;; esac
-          if [ "$REF" = ci/apps ]; then case "$HEAD_MESSAGE" in *'[with-metal]'*) ;; *) metal=false ;; esac; fi
-          echo "metal=$metal" | tee -a "$GITHUB_OUTPUT"
-      - name: The Metal stack
+      - name: The Metal stack and the patches left out
+        if: env.PLUGIN == 'true'
         env:
           STACK_INPUT: ${{ inputs.stack || '' }}
+          SKIP_INPUT: ${{ inputs.skip || '' }}
           HEAD_MESSAGE: ${{ github.event.head_commit.message || '' }}
         run: |
-          # the dispatch input, else "[metal-stack: NAME]" in the first line of the pushed commit's message, else build.sh's default
+          # the stack: the dispatch input, else "[metal-stack: NAME]" in the first line of the pushed commit's message, else
+          # build.sh's default; the skip: the dispatch input, else "[metal-skip: NAME ...]" anywhere in the message. Both
+          # go to every later step (stage, keys, turnip, bridge, plugin and finish are separate build.sh runs).
           stack=$STACK_INPUT
           if [ -z "$stack" ]; then
             stack=$(printf '%s\n' "$HEAD_MESSAGE" | head -1 | sed -n 's/.*\[metal-stack: *\([0-9a-f]*\)\].*/\1/p')
           fi
+          skip=$SKIP_INPUT
+          if [ -z "$skip" ]; then
+            skip=$(printf '%s\n' "$HEAD_MESSAGE" | sed -n 's/.*\[metal-skip: *\([^]]*\)\].*/\1/p' | head -1)
+          fi
           echo "ONEIOS_METAL_STACK=${stack:-555b13d}" >> "$GITHUB_ENV"
-          echo "ONEIOS_METAL_STACK=${stack:-555b13d}"
-      - name: Sources (pinned references, the kernel base)
-        if: ${{ steps.plan.outputs.metal == 'true' }}
+          echo "ONEIOS_METAL_SKIP=$skip" >> "$GITHUB_ENV"
+          echo "ONEIOS_METAL_STACK=${stack:-555b13d} ONEIOS_METAL_SKIP=${skip:-(none)}"
+      - name: Sources of the Metal stack (pinned references, the kernel base)
+        if: env.PLUGIN == 'true'
         run: |
           scripts/setup/get-references.sh NativeAdreno NativeMobileDisplay AdrenoPM4 mesa-droidvm
           case "$ONEIOS_METAL_STACK" in
-            624bab3) scripts/setup/get-references.sh NativeMetal metal2vulkan ;;
+            624bab3) scripts/setup/get-references.sh NativeMetal metal2vulkan
+                     kernel/fetch.sh Droid-VM-UniXNU ;;
             *) scripts/setup/get-references.sh NativeMetal-935c468 metal2vulkan-555b13d Droid-VM-UniXNU-8789b8d ;;
           esac
-          kernel/fetch.sh Droid-VM-UniXNU
+      # The iOS 27 stubs (out/ios27-tbd) are derived from Apple's binaries, and the repository is public: they are cached
+      # only encrypted with METAL_ARTIFACT_KEY, as the artifact is. A hit skips SystemOS's download and the stubs
+      # (about 30 of a helpers-only run's 33 minutes); the key changes with the profile or the scripts that make them.
+      - name: The iOS 27 stubs, encrypted, from the cache
+        id: tbdcache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tbdcache/ios27-tbd.tar.zst.enc
+          key: ios27-tbd-v1-${{ hashFiles('profiles/ios-27.0.1-iPhone18,2.toml', 'scripts/ios/make-tbds.py', 'scripts/setup/ios-toolchain.sh') }}
+      - name: The cached stubs, decrypted
+        if: steps.tbdcache.outputs.cache-hit == 'true'
+        env:
+          KEY: ${{ secrets.METAL_ARTIFACT_KEY }}
+        run: |
+          mkdir -p out
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:KEY -in tbdcache/ios27-tbd.tar.zst.enc | zstd -d -q | tar -C out -xf -
+          echo "stubs from the cache: $(find out/ios27-tbd -type f | wc -l) files"
       - name: SystemOS from Apple (only that member), the iOS 27 stubs
+        if: steps.tbdcache.outputs.cache-hit != 'true'
+        env:
+          KEY: ${{ secrets.METAL_ARTIFACT_KEY }}
         run: |
           scripts/fetch/get-ipsw-cli.sh
           scripts/fetch/fetch.sh --only systemos "$P" 2>&1 | grep -v '%)'
           scripts/setup/ios-toolchain.sh --tbd --image inputs/24A446/043-70037-715.dmg
+          mkdir -p tbdcache
+          tar -C out -cf - ios27-tbd | zstd -19 -q -T0 \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:KEY -out tbdcache/ios27-tbd.tar.zst.enc
+          ls -l tbdcache
+      - name: The encrypted stubs into the cache
+        if: steps.tbdcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tbdcache/ios27-tbd.tar.zst.enc
+          key: ${{ steps.tbdcache.outputs.cache-primary-key }}
+      - name: The iOS toolchain
+        run: |
+          [ -x out/ipsw-cli/ipsw ] || scripts/fetch/get-ipsw-cli.sh
           scripts/setup/ios-toolchain.sh
       - name: Guest helpers (userland/helpers)
         run: |
@@ -105,24 +169,130 @@ jobs:
           python3 -I userland/apps/test_appsaddon.py
           userland/apps/build.sh
           ls -la out/userland/apps out/userland/apps/*.app
-      - name: Metal plug-in
-        # "[helpers-only]" or "[apps-only]" in the pushed commit's message skips it (about 30 minutes); so does ci/apps
-        if: ${{ steps.plan.outputs.metal == 'true' }}
+      - name: Yumi Installer, the on-device .ipa installer (userland/yumi-installer)
+        # built where the tree has it (it comes with the installer's kernel series)
+        if: ${{ hashFiles('userland/yumi-installer/build.sh') != '' }}
+        run: |
+          userland/yumi-installer/build.sh
+          cat out/userland/yumi-installer/cdhashes.txt
+      - name: GL Probe, why OpenGL ES gets no context (userland/glprobe)
+        run: |
+          userland/glprobe/build.sh
+      # The plug-in's two long builds are cached as products, keyed by everything each reads (userland/metal/build.sh keys,
+      # after stage): Turnip's libvulkan_freedreno.dylib (Mesa, meson+ninja) and the Rust bridge's libadreno_metal_bridge.a
+      # (fat LTO). Both are compiled against Apple's SDK and stubs, so they are cached only encrypted with METAL_ARTIFACT_KEY,
+      # as the stubs are, and removed at the end. A hit skips that build; a miss (or an entry that does not decrypt) is the
+      # normal build, saved right after it succeeds. The keys hold the stack, the patches left out and every patch folder;
+      # the bridge's also holds userland/metal/build.sh and the stack's whole OneiOS patch folder, so a change to either
+      # builds the bridge again (build.sh keys says which input changed: its "metal: key input" lines). Turnip's entry
+      # carries its pipeline cache id (oneios-tu-build-id.txt) beside the library: the plug-in's priming key is made from it
+      # (NativeMetal 0012), and build.sh plugin refuses a Turnip without it.
+      - name: Metal plug-in, staged sources and cache keys
+        id: mkeys
+        if: env.PLUGIN == 'true'
+        run: |
+          export PATH="$(brew --prefix bison)/bin:$PATH:$(brew --prefix llvm)/bin"
+          userland/metal/build.sh stage
+          userland/metal/build.sh keys > metal-keys.txt
+          grep -E '^(turnip|bridge)=[0-9a-f]{64}$' metal-keys.txt >> "$GITHUB_OUTPUT"
+          [ "$(grep -cE '^(turnip|bridge)=[0-9a-f]{64}$' metal-keys.txt)" = 2 ] || { cat metal-keys.txt; exit 1; }
+          cat metal-keys.txt
+          rm -f metal-keys.txt
+      - name: Turnip, encrypted, from the cache
+        id: turnipcache
+        if: env.PLUGIN == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: metalcache/turnip.tar.zst.enc
+          key: metal-turnip-v2-${{ steps.mkeys.outputs.turnip }}
+      - name: The cached Turnip, decrypted
+        id: turnipdec
+        if: env.PLUGIN == 'true' && steps.turnipcache.outputs.cache-hit == 'true'
         env:
-          SKIP_INPUT: ${{ inputs.skip || '' }}
-          HEAD_MESSAGE: ${{ github.event.head_commit.message || '' }}
+          KEY: ${{ secrets.METAL_ARTIFACT_KEY }}
+        run: |
+          if openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:KEY -in metalcache/turnip.tar.zst.enc | zstd -d -q | tar -C out/metal/root -xf - \
+             && [ -f out/metal/root/build/mesa-tu-ios27/src/freedreno/vulkan/libvulkan_freedreno.dylib ] \
+             && [ -s out/metal/root/build/mesa-tu-ios27/oneios-tu-build-id.txt ]; then
+            echo "metal cache: Turnip from the cache, not built ($(wc -c < out/metal/root/build/mesa-tu-ios27/src/freedreno/vulkan/libvulkan_freedreno.dylib) bytes)"
+            echo ok=true >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::the cached Turnip did not decrypt or unpack: it is built"
+            rm -f out/metal/root/build/mesa-tu-ios27/src/freedreno/vulkan/libvulkan_freedreno.dylib out/metal/root/build/mesa-tu-ios27/oneios-tu-build-id.txt
+          fi
+          rm -f metalcache/turnip.tar.zst.enc
+      - name: Turnip (Mesa), built
+        if: env.PLUGIN == 'true' && steps.turnipdec.outputs.ok != 'true'
+        env:
+          KEY: ${{ secrets.METAL_ARTIFACT_KEY }}
+        run: |
+          export PATH="$(brew --prefix bison)/bin:$PATH:$(brew --prefix llvm)/bin"
+          echo "metal cache: Turnip built (key metal-turnip-v2-${{ steps.mkeys.outputs.turnip }})"
+          userland/metal/build.sh turnip
+          mkdir -p metalcache
+          tar -C out/metal/root -cf - build/mesa-tu-ios27/src/freedreno/vulkan/libvulkan_freedreno.dylib build/mesa-tu-ios27/builtin-build-profile.json \
+              build/mesa-tu-ios27/oneios-tu-build-id.txt \
+            | zstd -9 -q -T0 \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:KEY -out metalcache/turnip.tar.zst.enc
+          ls -l metalcache
+      - name: The encrypted Turnip into the cache
+        if: env.PLUGIN == 'true' && steps.turnipdec.outputs.ok != 'true' && steps.turnipcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: metalcache/turnip.tar.zst.enc
+          key: metal-turnip-v2-${{ steps.mkeys.outputs.turnip }}
+      - name: The Rust bridge, encrypted, from the cache
+        id: bridgecache
+        if: env.PLUGIN == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: metalcache/bridge.tar.zst.enc
+          key: metal-bridge-v1-${{ steps.mkeys.outputs.bridge }}
+      - name: The cached bridge, decrypted
+        id: bridgedec
+        if: env.PLUGIN == 'true' && steps.bridgecache.outputs.cache-hit == 'true'
+        env:
+          KEY: ${{ secrets.METAL_ARTIFACT_KEY }}
+        run: |
+          if openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:KEY -in metalcache/bridge.tar.zst.enc | zstd -d -q | tar -C out/metal/root -xf - \
+             && [ -f out/metal/root/build/adreno-metal-bridge/ios27/libadreno_metal_bridge.a ]; then
+            echo "metal cache: the bridge from the cache, not built ($(wc -c < out/metal/root/build/adreno-metal-bridge/ios27/libadreno_metal_bridge.a) bytes)"
+            echo ok=true >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::the cached bridge did not decrypt or unpack: it is built"
+            rm -f out/metal/root/build/adreno-metal-bridge/ios27/libadreno_metal_bridge.a
+          fi
+          rm -f metalcache/bridge.tar.zst.enc
+      - name: The Rust bridge (metal2vulkan), built
+        if: env.PLUGIN == 'true' && steps.bridgedec.outputs.ok != 'true'
+        env:
+          KEY: ${{ secrets.METAL_ARTIFACT_KEY }}
+        run: |
+          export PATH="$(brew --prefix bison)/bin:$PATH:$(brew --prefix llvm)/bin"
+          echo "metal cache: the bridge built (key metal-bridge-v1-${{ steps.mkeys.outputs.bridge }})"
+          userland/metal/build.sh bridge
+          mkdir -p metalcache
+          tar -C out/metal/root -cf - build/adreno-metal-bridge/ios27/libadreno_metal_bridge.a \
+            | zstd -9 -q -T0 \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:KEY -out metalcache/bridge.tar.zst.enc
+          ls -l metalcache
+      - name: The encrypted bridge into the cache
+        if: env.PLUGIN == 'true' && steps.bridgedec.outputs.ok != 'true' && steps.bridgecache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: metalcache/bridge.tar.zst.enc
+          key: metal-bridge-v1-${{ steps.mkeys.outputs.bridge }}
+      - name: Metal plug-in (the frontend, the plug-in, the link, the bundle)
+        if: env.PLUGIN == 'true'
         run: |
           export PATH="$(brew --prefix bison)/bin:$PATH"
-          # ONEIOS_METAL_SKIP: the dispatch input, else "[metal-skip: NAME ...]" in the pushed commit's message
-          ONEIOS_METAL_SKIP=$SKIP_INPUT
-          if [ -z "$ONEIOS_METAL_SKIP" ]; then
-            ONEIOS_METAL_SKIP=$(printf '%s\n' "$HEAD_MESSAGE" | sed -n 's/.*\[metal-skip: *\([^]]*\)\].*/\1/p' | head -1)
-          fi
-          export ONEIOS_METAL_SKIP
-          echo "ONEIOS_METAL_SKIP=${ONEIOS_METAL_SKIP:-(none)}"
-          userland/metal/build.sh
+          # llvm-as for the translator's fixture: the bridge script looks in /opt/homebrew (arm64 runners); on the
+          # Intel runner brew's LLVM is in /usr/local/opt/llvm. Last on PATH: clang stays Xcode's.
+          export PATH="$PATH:$(brew --prefix llvm)/bin"
+          METAL_BRIDGE_BUILT=1 userland/metal/build.sh plugin
+          userland/metal/build.sh finish
           ls -la out/userland
-          python3 -c 'import json; r = json.load(open("out/userland/NativeAdrenoMetal.build.json")); print("stack:", r["stack"]); print("sources:", *[k + " " + v[:12] for k, v in r["sources"].items()], sep="\n  "); print("OneiOS patches taken:", *r["oneios_patches"], sep="\n  "); print("left out:", " ".join(r["oneios_metal_skip"]) or "none"); print("CDHashes:", *r["cdhashes"], sep="\n  ")'
+          python3 -c 'import json; r = json.load(open("out/userland/NativeAdrenoMetal.build.json")); print("stack:", r["stack"]); print("sources:", *[k + " " + v[:12] for k, v in r["sources"].items()], sep="\n  "); print("OneiOS patches taken:", *r["oneios_patches"], sep="\n  "); print("left out:", " ".join(r["oneios_metal_skip"]) or "none"); print("Turnip pipeline cache id:", r["turnip_cache_id"]); print("CDHashes:", *r["cdhashes"], sep="\n  ")'
       - name: The build's own logs (on a failure)
         if: failure()
         run: |
@@ -136,6 +306,8 @@ jobs:
         run: |
           mkdir -p ship
           parts=(helpers)
+          [ -d out/userland/yumi-installer ] && parts+=(yumi-installer)
+          [ -d out/userland/glprobe ] && parts+=(glprobe)
           [ -d out/userland/NativeAdrenoMetal.bundle ] && parts+=(NativeAdrenoMetal.bundle NativeAdrenoMetal.gpuaddon NativeAdrenoMetal.build.json)
           tar -C out/userland -cf - "${parts[@]}" \
             | zstd -19 -q \
@@ -164,4 +336,5 @@ jobs:
           if-no-files-found: error
       - name: Apple's files off the runner
         if: always()
-        run: rm -rf inputs out/ios27-tbd out/ios27-cache out/image ship
+        # (out/metal: the plug-in's build tree, with the decrypted cached Turnip and bridge; metalcache: their encrypted entries)
+        run: rm -rf inputs out/ios27-tbd out/ios27-cache out/image ship tbdcache metalcache out/metal out/metal-555b13d

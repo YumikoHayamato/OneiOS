@@ -2,7 +2,7 @@
 # Build the Metal plug-in, NativeAdrenoMetal.bundle, for iOS 27 arm64e on macOS (Xcode) or Linux, for this guest's shared cache.
 #
 #   scripts/bg.sh metal userland/metal/build.sh            everything (about 25 minutes the first time)
-#   userland/metal/build.sh stage|turnip|plugin|finish|addon   one step
+#   userland/metal/build.sh stage|turnip|bridge|plugin|finish|addon|keys   one step (keys: the CI cache keys, after stage)
 #
 # The stack (docs/gpu.md section 7.2): ONEIOS_METAL_STACK names the pins the three parts are built from and the folder of
 # OneiOS's patches that goes with them.
@@ -12,8 +12,12 @@
 #                          OneiOS's patches-555b13d/ and Switches-555b13d.inc; staged in out/metal-555b13d
 #   624bab3                take18's stack, the fallback: external/Droid-VM-UniXNU 62d0b11 (the kernel's base),
 #                          external/NativeMetal b0d6a07, external/metal2vulkan 624bab3; patches/ and Switches.inc; staged
-#                          in out/metal. ONEIOS_METAL_STACK=624bab3 builds what ci/metal-plugin 68f7072 built.
+#                          in out/metal. Its patches/ are take20's (ci/metal-take20 14027c7: NativeMetal 0001-0018, the
+#                          eight metal2vulkan ones, three of Mesa); the plug-in ci/appinst-intel built until 2026-12-03
+#                          was this stack with none of them.
 # Both use external/mesa-droidvm cecc0e9, NativeAdreno, NativeMobileDisplay and AdrenoPM4 (the base pins them the same).
+# OpenGL ES (AppleMetalGLRenderer's calls, userland/glprobe): the patch patches-555b13d/NativeMetal/0013 on 555b13d, staging
+# edits of the frontend in `stage` on 624bab3 (the same answers; the two frontends differ where they go).
 #
 # What is built (docs/gpu.md section 7, docs/userland.md 7.1):
 #   libvulkan_freedreno.dylib   Mesa's Turnip (external/mesa-droidvm cecc0e9 + the base's patches/mesa, the list of
@@ -81,6 +85,7 @@ case "$STACK" in
   *) echo "metal: ONEIOS_METAL_STACK=$STACK names no stack (555b13d, 624bab3)" >&2; exit 2 ;;
 esac
 W=${METAL_WORK:-$ROOT/out/$WORK_NAME}
+case "$W" in /*) ;; *) W=$PWD/$W ;; esac   # the base's scripts and git -C take the staged tree's paths from other folders
 R=$W/root
 BASE=$EXT/$BASE_NAME
 OUT=${METAL_OUT:-$ROOT/out/userland}
@@ -270,6 +275,10 @@ edit('scripts/build-turnip-darwin.py', [
      "env.update(CC='clang', CXX='clang++', CFLAGS='', CXXFLAGS='', CPPFLAGS='', LDFLAGS='')",
      "meson's build-machine compiler is the host's clang (on a Mac xcrun's clang is both)"),
     ("'-j6'", "'-j%s'" % jobs, 'ninja jobs'),
+    # NativeMetal 0012: the id Turnip's pipeline cache is keyed by, kept for the plug-in (plugin() writes OneiOSTurnipBuild.h from it)
+    ("options += ['-Dtu-build-id=' + build_id]\n",
+     "options += ['-Dtu-build-id=' + build_id]\n(OUT / 'oneios-tu-build-id.txt').write_text(build_id + '\\n')\n",
+     "Turnip's pipeline cache id is written to its build folder, for the plug-in's priming key and cache line"),
 ])
 edit('scripts/build-adreno-metal-bridge.py', [
     ('timeout=1800)', 'timeout=10800)', 'a longer limit for the fat-LTO Rust build'),
@@ -285,7 +294,12 @@ edit('scripts/build-adreno-metal-bridge.py', [
 edit('scripts/build-adreno-metal-plugin.py', ([
     ("subprocess.run(['python3', ROOT / 'scripts/gen-turnip-replay.py'], check=True)\n", '',
      "no TurnipReplay.h: it is recorded on a Mac's host simulation, and NativeAdrenoUserTest.h includes it only when it exists"),
-] if stack == '624bab3' else []) + ([
+] if stack == '624bab3' else []) + [
+    ("subprocess.run(['python3', ROOT / 'scripts/build-adreno-metal-bridge.py', '--target', BRIDGE_TARGET], check=True)\n",
+     "if not __import__('os').environ.get('METAL_BRIDGE_BUILT'):\n"
+     "    subprocess.run(['python3', ROOT / 'scripts/build-adreno-metal-bridge.py', '--target', BRIDGE_TARGET], check=True)\n",
+     "METAL_BRIDGE_BUILT=1 (build.sh bridge ran, or CI's cache gave the library): the bridge is not built again"),
+] + ([
     ("'-Wall', '-Wextra', '-Werror',", "'-Wall', '-Wextra', '-Werror', '-Wno-error=unused-but-set-global',",
      "clang 23's -Wunused-but-set-global (gZeroRest), which Xcode's clang does not have, is not an error"),
 ] if knows else []))
@@ -301,6 +315,60 @@ if stack == '624bab3':
         sys.exit('metal: NativeBridgeMetalFrontend.mm: the supportsFamily: caller block is not where it was')
     frontend.write_text(text[:text.index(begin)] + text[text.index(end):])
     print("metal: staged NativeBridgeMetalFrontend.mm: its supportsFamily: caller block removed; build-adreno-metal-plugin.py inserts the base's (RenderBox, WebGPU, ANGLE)")
+    # OpenGL ES on this stack's frontend (b0d6a07), as CI built it on 2026-12-03; on 935c468 the same answers are the patch
+    # patches-555b13d/NativeMetal/0013-opengl-es-renderer-calls.patch (its frontend has -[NBTexture swizzle] and another queue).
+    # OpenGL ES (02/12, GL Probe v5): AppleMetalGLRenderer's GLDContextRec::initWithShareGroup makes its queue with
+    # [device newCommandQueueWithDescriptor:] (isOpenGLQueue YES, maxCommandBufferCount 8) and fails the context on nil
+    # (gliCreateContextWithShared 10016, EAGLContext nil); the frontend lacks the call and answerMissing answers nil.
+    edit('drivers/AdrenoMetal/NativeBridgeMetalFrontend.mm', [
+        ("- (id<MTLCommandQueue>)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)count {(void)count;return [(id<MTLDevice>)self newCommandQueue];}\n",
+         "- (id<MTLCommandQueue>)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)count {(void)count;return [(id<MTLDevice>)self newCommandQueue];}\n"
+         "- (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(MTLCommandQueueDescriptor *)d {(void)d;return [(id<MTLDevice>)self newCommandQueue];}\n",
+         "newCommandQueueWithDescriptor: (OpenGL ES: AppleMetalGLRenderer's context queue)"),
+    ])
+    # OpenGL ES (03/12, GL Probe v7): the context is made, but every framebuffer was GL_FRAMEBUFFER_UNSUPPORTED. GLDFramebufferRec::updateState
+    # sums its colour attachments' bits per pixel and refuses them above [device maxFramebufferStorageBits]; the inherited _MTLDevice one is 0.
+    # 1024 = eight RGBA32 attachments: this GPU has no tile memory budget of its own. And the renderer reads -[MTLTexture swizzleKey] (four
+    # MTLTextureSwizzle bytes, red lowest): answerMissing's 0 is "all channels zero". Identity is 0x05040302; a swizzled view keeps its own.
+    edit('drivers/AdrenoMetal/NativeBridgeMetalFrontend.mm', [
+        ("- (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(MTLCommandQueueDescriptor *)d {(void)d;return [(id<MTLDevice>)self newCommandQueue];}\n",
+         "- (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(MTLCommandQueueDescriptor *)d {(void)d;return [(id<MTLDevice>)self newCommandQueue];}\n"
+         "- (NSUInteger)maxFramebufferStorageBits {return 1024;}\n",
+         "maxFramebufferStorageBits (OpenGL ES: AppleMetalGLRenderer's framebuffer completeness)"),
+        (" return [self view:nmb_texture_new_view_swizzle(_handle,format,type,l,s,channels)];\n",
+         " NBTexture *view=(NBTexture *)[self view:nmb_texture_new_view_swizzle(_handle,format,type,l,s,channels)];\n"
+         " if(view)objc_setAssociatedObject(view,&gSwizzleKey,@(channels),OBJC_ASSOCIATION_RETAIN_NONATOMIC);return (id<MTLTexture>)view;\n",
+         "a swizzled view records its swizzle"),
+        ("// WebKit's WebGPU makes these for a texture view's swizzle (and to read a depth/stencil texture's one aspect).\n",
+         "static char gSwizzleKey;   // a swizzled view's MTLTextureSwizzleChannels bytes (associated: the interface is the base's to edit)\n"
+         "static uint32_t swizzleOf(id texture) {NSNumber *n=objc_getAssociatedObject(texture,&gSwizzleKey);return n?n.unsignedIntValue:0x05040302u;}\n"
+         "- (NSUInteger)swizzleKey {return swizzleOf(self);}\n"
+         "- (MTLTextureSwizzleChannels)swizzle {const uint32_t k=swizzleOf(self);\n"
+         " return MTLTextureSwizzleChannelsMake((MTLTextureSwizzle)(k&0xff),(MTLTextureSwizzle)(k>>8&0xff),(MTLTextureSwizzle)(k>>16&0xff),(MTLTextureSwizzle)(k>>24));}\n"
+         "// WebKit's WebGPU makes these for a texture view's swizzle (and to read a depth/stencil texture's one aspect).\n",
+         "-[NBTexture swizzleKey]/swizzle (OpenGL ES: AppleMetalGLRenderer reads the key; answerMissing's 0 zeroes every channel)"),
+    ])
+    # OpenGL ES (03/12, GL Probe v7 run-v17): offscreen draws read back right, Delta's game view stays black. The renderer begins its
+    # passes with MTLStoreActionUnknown and decides at the end (setColorStoreAction:atIndex: ...), which the frontend lacked: the pass
+    # went to the translator as "unknown". Here an unknown store is Store (StoreAndMultisampleResolve with a resolve texture): always
+    # right, at worst a store a later "don't care" would have spared; the deferred calls are then no-ops. setProvokingVertexMode: is
+    # GL's last-vertex flat shading (Metal's default is the first): no-op, only flat-shaded colours can differ.
+    edit('drivers/AdrenoMetal/NativeBridgeMetalFrontend.mm', [
+        ("out.load=a.loadAction;out.store=a.storeAction;",
+         "out.load=a.loadAction;out.store=a.storeAction!=MTLStoreActionUnknown?a.storeAction:"
+         "(a.resolveTexture?MTLStoreActionStoreAndMultisampleResolve:MTLStoreActionStore);",
+         "an unknown store action is Store (OpenGL ES: AppleMetalGLRenderer decides its stores at the pass's end)"),
+        ("@implementation NBRenderEncoder\n",
+         "@implementation NBRenderEncoder\n"
+         "- (void)setColorStoreAction:(MTLStoreAction)action atIndex:(NSUInteger)index {(void)action;(void)index;}\n"
+         "- (void)setDepthStoreAction:(MTLStoreAction)action {(void)action;}\n"
+         "- (void)setStencilStoreAction:(MTLStoreAction)action {(void)action;}\n"
+         "- (void)setColorStoreActionOptions:(MTLStoreActionOptions)options atIndex:(NSUInteger)index {(void)options;(void)index;}\n"
+         "- (void)setDepthStoreActionOptions:(MTLStoreActionOptions)options {(void)options;}\n"
+         "- (void)setStencilStoreActionOptions:(MTLStoreActionOptions)options {(void)options;}\n"
+         "- (void)setProvokingVertexMode:(NSUInteger)mode {(void)mode;}\n",
+         "NBRenderEncoder: the deferred store actions and setProvokingVertexMode: (OpenGL ES)"),
+    ])
 # The plug-in's shared cache addresses: upstream's are the iPad17,3 24A446 cache's.
 plugin = root / 'drivers/AdrenoMetal/NativeAdrenoMetalPlugin.mm'
 text = plugin.read_text()
@@ -412,9 +480,94 @@ turnip() {
   (cd "$R" && python3 scripts/build-turnip-darwin.py --target ios27)
 }
 
+# The Rust bridge alone (the plug-in script builds it too, unless METAL_BRIDGE_BUILT is set)
+bridge() {
+  (cd "$R" && python3 scripts/build-adreno-metal-bridge.py --target ios27)
+}
+
 plugin() {
+  if [ -n "${METAL_BRIDGE_BUILT:-}" ] && [ ! -f "$R/build/adreno-metal-bridge/ios27/libadreno_metal_bridge.a" ]; then
+    echo "metal: METAL_BRIDGE_BUILT is set but there is no $R/build/adreno-metal-bridge/ios27/libadreno_metal_bridge.a" >&2; exit 1
+  fi
+  # NativeMetal 0012: Turnip's pipeline cache id (build-turnip-darwin.py's -Dtu-build-id: Mesa's pin, its patches' diff, its
+  # extra sources) for the plug-in's priming key and its `shader cache` line, in place of the dylib's LC_UUID. The staged
+  # turnip script writes it beside the library (both stacks' scripts pass the id), and CI's cached Turnip carries it: a
+  # library without it (a build folder or a cache entry from before) would silently key the priming pass by the LC_UUID
+  # again, so it stops the build here.
+  local id_file=$R/build/mesa-tu-ios27/oneios-tu-build-id.txt id
+  rm -f "$R/drivers/AdrenoMetal/OneiOSTurnipBuild.h"
+  [ -f "$id_file" ] || { echo "metal: no $id_file: this Turnip was not built by the staged script (run build.sh turnip; a cache entry must carry the file)" >&2; exit 1; }
+  id=$(tr -d '\n' < "$id_file")
+  case "$id" in
+    ''|*[!0-9a-f]*) echo "metal: $id_file is not a hex id: $id" >&2; exit 1 ;;
+  esac
+  printf '/* userland/metal/build.sh: Turnip pipeline cache id (tu-build-id). Generated: never commit. */\n#define ONEIOS_TURNIP_BUILD "%s"\n' "$id" \
+    > "$R/drivers/AdrenoMetal/OneiOSTurnipBuild.h"
+  say "Turnip's pipeline cache id $id: the plug-in's priming key and cache line (NativeMetal 0012)"
   # ADRENO_METAL_REPLAY=0: no TurnipReplay.h (8789b8d's script; 62d0b11's staged copy has no such line at all)
   (cd "$R" && ADRENO_METAL_REPLAY=0 python3 scripts/build-adreno-metal-plugin.py --target ios27)
+}
+
+# The keys under which CI (.github/workflows/metal-plugin.yml) keeps the two long builds, encrypted: Turnip's
+# libvulkan_freedreno.dylib and the bridge's libadreno_metal_bridge.a. Run after `stage`; prints turnip=KEY and bridge=KEY,
+# and each key's inputs to stderr (a changed input is a changed line there). A key is the hash of everything its build
+# reads: the staged source trees as built (git tree ids of Mesa's and metal2vulkan's working trees, patches applied), the
+# staged build scripts and data, the crates' Cargo.lock, the tool versions, and the toolchain both link with (Xcode's
+# clang, the SDK, the iOS 27 stubs, scripts/ios, the shim); and, said outright although the trees above already hold their
+# effect: the stack, ONEIOS_METAL_SKIP, and every patch folder each build takes (the base's and OneiOS's Mesa patches for
+# Turnip; the base's and OneiOS's metal2vulkan patches for the bridge). The bridge's key also holds the stack's whole
+# OneiOS patch folder (NativeMetal's included: those patches may edit drivers/AdrenoMetal/bridge) and this script, so a
+# changed build.sh or OneiOS patch always builds the bridge again (the price: the frontend's staging edits and patches
+# are in this file and that folder, so they rebuild it too; Turnip is rebuilt only by what it reads). The staged
+# frontend, the plug-in source, the .inc files and the plug-in script are in neither key.
+keys() {
+  local sha=(sha256sum) idx=$W/.key-index tool turnip bridge
+  command -v sha256sum >/dev/null 2>&1 || sha=(shasum -a 256)
+  # every file under the given paths (relative to $1), by name and content
+  files() { (cd "$1" && shift && find "$@" -type f ! -path '*/.git/*' -print0 | LC_ALL=C sort -z | xargs -0 "${sha[@]}") | "${sha[@]}" | cut -c1-64; }
+  # the git tree of a working tree as it is (tracked and untracked files, ignored ones left out), without touching its index
+  worktree() { rm -f "$idx"; GIT_INDEX_FILE=$idx git -C "$1" add -A .; GIT_INDEX_FILE=$idx git -C "$1" write-tree; rm -f "$idx"; }
+  ver() { "$@" 2>&1 | head -3 | tr '\n' ' ' || true; }
+  tool=$W/cache-inputs-toolchain.txt turnip=$W/cache-inputs-turnip.txt bridge=$W/cache-inputs-bridge.txt
+  {
+    echo "host $(uname -sm)"
+    echo "clang $(ver "$IOS_CLANG" --version)"
+    echo "sdk $IOS_SDK_VERSION target $IOS_TARGET"
+    if [ "$IOS_HOST" = Darwin ]; then echo "xcode $(ver xcodebuild -version)"; fi
+    echo "scripts/ios+shim $(files "$ROOT" scripts/ios userland/metal/shim)"
+    if [ -d "$IOS_TBD" ]; then echo "stubs $(files "$IOS_TBD" .)"; else echo "stubs none"; fi
+    echo "stack $STACK skip ${ONEIOS_METAL_SKIP:-}"
+  } > "$tool"
+  {
+    cat "$tool"
+    echo "mesa HEAD $(git -C "$R/.cache/mesa-work" rev-parse HEAD) tree $(worktree "$R/.cache/mesa-work")"
+    echo "scripts+abi $(files "$R" scripts/build-turnip-darwin.py scripts/mesa_patch_identity.py scripts/macho-weak-self-binds.py scripts/data/adreno-compiler-inputs.json drivers/Adreno740)"
+    echo "mesa patches (the base's, OneiOS's taken) $(files "$R" patches/mesa patches/oneios/mesa)"
+    local p=$R/.cache/mesa-tools/bin:$R/.cache/mesa-venv/bin:$PATH
+    echo "meson $(PATH=$p ver meson --version)"
+    echo "glslang $(ver glslangValidator --version)"
+    echo "bison $(PATH=$p ver bison --version)"
+    echo "flex $(ver flex --version)"
+    echo "mako $(ver python3 -c 'import mako; print(mako.__version__)')"
+  } > "$turnip"
+  # The bridge script applies the recorded patches and writes the manifest; the lock file is made now, so the build uses
+  # the very crates the key names.
+  (cd "$R" && python3 scripts/build-adreno-metal-bridge.py --target ios27 --manifest-only) >/dev/null
+  cargo +1.98.0 generate-lockfile -q --manifest-path "$R/build/adreno-metal-bridge/Cargo.toml"
+  {
+    cat "$tool"
+    echo "metal2vulkan HEAD $(git -C "$R/.cache/gpu-reference/metal2vulkan" rev-parse HEAD) tree $(worktree "$R/.cache/gpu-reference/metal2vulkan")"
+    echo "scripts+bridge $(files "$R" scripts/build-adreno-metal-bridge.py scripts/data/gpu-metal-vulkan-inputs.json drivers/AdrenoMetal/bridge drivers/AdrenoMetal/shaders/scanout_convert.ll patches/metal2vulkan patches/oneios/metal2vulkan)"
+    echo "userland/metal/$PATCH_DIR+build.sh $(files "$HERE" "$PATCH_DIR" build.sh)"
+    echo "Cargo.toml+lock $(files "$R/build/adreno-metal-bridge" Cargo.toml Cargo.lock)"
+    echo "rustc $(ver rustc +1.98.0 -vV)"
+    echo "cargo $(ver cargo +1.98.0 -V)"
+    echo "llvm-as $(ver llvm-as --version)"
+    echo "ar $(ver "$AR" --version)"
+  } > "$bridge"
+  for f in "$turnip" "$bridge"; do sed "s/^/metal: key input $(basename "$f" .txt | sed 's/cache-inputs-//'): /" "$f" >&2; done
+  echo "turnip=$("${sha[@]}" < "$turnip" | cut -c1-64)"
+  echo "bridge=$("${sha[@]}" < "$bridge" | cut -c1-64)"
 }
 
 finish() {
@@ -458,6 +611,10 @@ json.dump({
     'oneios_patches': open(os.path.join(staged, 'build/oneios-patches.txt')).read().split()
                       if os.path.exists(os.path.join(staged, 'build/oneios-patches.txt')) else None,
     'oneios_metal_skip': env.get('ONEIOS_METAL_SKIP', '').split(),
+    # what the kept shader cache files are named by (NativeMetal 0012's `shader cache` line prints the same): two builds with the
+    # same value read each other's driver pipeline data
+    'turnip_cache_id': open(os.path.join(staged, 'build/mesa-tu-ios27/oneios-tu-build-id.txt')).read().strip()
+                       if os.path.exists(os.path.join(staged, 'build/mesa-tu-ios27/oneios-tu-build-id.txt')) else None,
 }, open(record, 'w'), indent=2)
 print('metal: built for', target, 'from the stack', stack)
 for name, f in files.items():
@@ -517,9 +674,11 @@ say "SDK $IOS_SDK_VERSION ($IOS_SDK); stubs $([ -f "$IOS_TBD/usr/lib/libSystem.B
 case "${1:-all}" in
   stage) stage ;;
   turnip) turnip ;;
+  bridge) bridge ;;
   plugin) plugin ;;
   finish) finish; addon ;;
   addon) addon ;;
+  keys) keys ;;
   all) stage; turnip; plugin; finish; addon ;;
   *) sed -n '2,6p' "$0"; exit 2 ;;
 esac

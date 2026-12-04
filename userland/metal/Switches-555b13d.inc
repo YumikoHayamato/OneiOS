@@ -29,6 +29,10 @@
 //                              same-user shared directory stays
 //   oneios-prewarm=1           ONEIOS_PREWARM=1: take20's kept render pipeline states and its boot pass (NativeMetal 0009); OFF
 //                              without it (the base's own warm pass, metal-flow bit 4, is on either way). oneios-prewarm-max=N
+//   oneios-prewarm-archive=0   ONEIOS_PREWARM_ARCHIVE=0 (take23, NativeMetal 0011): with oneios-prewarm=1 the pipelines Core Animation
+//                              asks its binary archive for are made in the background; this leaves those asks alone, as take22
+//   oneios-res-log=1           ONEIOS_RES_LOG=1 (take23, NativeMetal 0011): a diagnostic; backboardd logs the buffers and textures it
+//                              makes, by size, and the time they took (`native-metal: res:`), at most every 2 s
 //   oneios-pipeline-wait-ms=N  backboardd alone, ONEIOS_PIPELINE_WAIT_MS=N (1..4500): a pipeline state's creation and a command
 //                              buffer wait N ms at most for a driver pipeline being made, on the runtime's pool; what the
 //                              new pipeline draws is left out until it is made (NativeMetal 0010); OFF without it: every
@@ -42,6 +46,8 @@
 //   oneios-msaa=1              NATIVE_METAL_SINGLE_SAMPLE=0 (the base's variable): a process's textures, passes and pipelines keep
 //                              the sample counts it asks; without it the base makes them all with one sample (no
 //                              multisampling in any process: less GPU work, no antialiased edges), which take18's stack did not
+//   oneios-client-block-mib=N  METAL2VULKAN_BLOCK_MIB=N in every process but the render server (4, 8, 16, 32 or 64): the
+//                              runtime's pooled block. Without it 8, and 16 in WebKit's GPU process; 64 is the base's (take25)
 // Read by the plug-in itself, in NativeMetal 0002 (said in the line below when set, nothing is set here):
 //   oneios-ycbcr-planes=0      the base's gpu-ycbcr-planes=0: two-plane YCbCr surface textures keep their converted image, in
 //                              every process
@@ -54,7 +60,8 @@
 // gpu-ycbcr-planes=0, diag=1, gpu-trace=1, log-gpu=1, tu-debug=..., tu-cb=1, metal-tile=1, wallpaper-freeze=1, ca-triple-buffer=1.
 //
 // What it logs (iOS's log, each process that loads the plug-in): "OneiOS metal switches: ..." with the switches the boot
-// arguments set, once; nothing when none is set (backboardd says its queue priority either way).
+// arguments set, once; nothing when none is set (backboardd says its queue priority either way, every other process its
+// pooled block: "OneiOS metal switches: pooled blocks of N MiB in NAME").
 #include <dlfcn.h>
 #include <os/log.h>
 #include <stdlib.h>
@@ -107,6 +114,8 @@ __attribute__((constructor)) static void apply() {
         {"oneios-drawable-release=1", "ONEIOS_DRAWABLE_RELEASE", "1"},
         {"oneios-client-cache=temp", "ONEIOS_CLIENT_CACHE", "temp"},
         {"oneios-prewarm=1", "ONEIOS_PREWARM", "1"},
+        {"oneios-prewarm-archive=0", "ONEIOS_PREWARM_ARCHIVE", "0"},   // take23, NativeMetal 0011
+        {"oneios-res-log=1", "ONEIOS_RES_LOG", "1"},                   // take23, NativeMetal 0011 (a diagnostic)
     };
     for (const Flag &flag : flags)
         if (bootWord(args, flag.word)) {
@@ -134,6 +143,36 @@ __attribute__((constructor)) static void apply() {
             snprintf(text, sizeof text, "%lu", mib);
             setenv("METAL2VULKAN_KEEP_ROOM_MIB", text, 0);
         }
+    }
+    // A client's pooled blocks (the board's metal2vulkan 0019: METAL2VULKAN_BLOCK_MIB, a power of two from 4 to 64; 64 is the
+    // runtime's own). A pool grows by a block, keeps room in one, has one made ahead and keeps an empty one, so a block is what
+    // a process holds for little placed in it, and every block is wired guest memory. The render server keeps 64 (16 hung its
+    // GPU context on 3 of 5 app open/close cycles, the base's boundPooledBlocks says); every other process takes 8 (hakios
+    // dada's 0103 for this runtime's family: the kernel refuses a 64 MiB buffer to the small sandboxed clients; upstream
+    // OneiOS's rt add-on, RtSwitches.inc: SpringBoard 8), WebKit's GPU process 16 (upstream: its tiles are 4 to 16 MiB, and
+    // smaller blocks made each a dedicated allocation, 2-4 ms each). A request above half a block is a dedicated block of
+    // its own size, as before: with 8, anything above 4 MiB. oneios-client-block-mib=N: N for every client (64: the base's,
+    // as take25 ran); the plug-in's A/B file /private/var/ngpu/debug/block-mib, where it exists, is left to say it. Not
+    // measured on a phone.
+    if (strcmp(getprogname(), "backboardd") && access("/private/var/ngpu/debug/block-mib", R_OK) != 0) {
+        char text[16] = {};
+        unsigned long mib = strstr(getprogname(), "WebKit.GPU") ? 16 : 8;
+        if (bootValue(args, "oneios-client-block-mib=", text, sizeof text)) {
+            char *end = nullptr;
+            const unsigned long asked = strtoul(text, &end, 10);
+            if (end != text && !*end && asked >= 4 && asked <= 64 && !(asked & (asked - 1))) {
+                mib = asked;
+                char said_block[48];
+                snprintf(said_block, sizeof said_block, "oneios-client-block-mib=%lu", asked);
+                note(said_block);
+            } else {
+                note("oneios-client-block-mib=? (not 4, 8, 16, 32 or 64: the default)");
+            }
+        }
+        snprintf(text, sizeof text, "%lu", mib);
+        setenv("METAL2VULKAN_BLOCK_MIB", text, 0);
+        os_log(OS_LOG_DEFAULT, "OneiOS metal switches: pooled blocks of %{public}s MiB in %{public}s",
+               getenv("METAL2VULKAN_BLOCK_MIB"), getprogname());
     }
     {   // NativeMetal 0009's bound (take20): a number of kept render pipeline states
         char most[16] = {};

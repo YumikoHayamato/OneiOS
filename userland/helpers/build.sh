@@ -4,9 +4,10 @@
 #   userland/helpers/build.sh [OUT_DIR]        default out/userland/helpers (git-ignored)
 #   userland/helpers/build.sh --host [OUT_DIR] host build with cc, for the tests (all but oneios-mg)
 #
-# Output: OUT_DIR/{oneios-init,oneios-bootstat,oneios-seed,oneios-mg,oneios-thermal} and OUT_DIR/cdhashes.txt. Give OUT_DIR to
-# `roottweak apply --helpers`. Any other signed Mach-O put into OUT_DIR is installed too (a dropbear named
-# "dropbear" is started as the ssh service on port 2222): see README.md.
+# Output: OUT_DIR/{oneios-init,oneios-bootstat,oneios-seed,oneios-mg,oneios-thermal,oneios-oslog}, OUT_DIR/oslog.conf
+# (oneios-oslog's filter) and OUT_DIR/cdhashes.txt. Give OUT_DIR to `roottweak apply --helpers`. Any other signed
+# Mach-O put into OUT_DIR is installed too (a dropbear named "dropbear" is started as the ssh service on port 2222):
+# see README.md. oneios-oslog has its own entitlements (diagnosticd's stream: com.apple.private.logging.stream).
 #
 # Toolchain: scripts/ios (docs/building.md section 9): ios-clang, then ios-sign.py, whose signature is byte for byte
 #   `codesign --force --sign - --pagesize 4096`. macOS: Xcode's clang, ld and iPhoneOS SDK. Linux: the cross toolchain
@@ -24,7 +25,7 @@ OUT=${1:-$REPO/out/userland/helpers}
 mkdir -p "$OUT"
 
 if [ "$host" = 1 ]; then
-  for name in oneios-init oneios-bootstat oneios-seed oneios-thermal; do
+  for name in oneios-init oneios-bootstat oneios-seed oneios-thermal oneios-oslog; do
     cc -std=c99 -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L -DONEIOS_HOST_TEST $([ "$(uname -s)" != Darwin ] || echo -D_DARWIN_C_SOURCE) \
       "${WARN[@]}" "$HERE/$name.c" -o "$OUT/$name"
   done
@@ -39,10 +40,24 @@ cat > "$ENT" <<'P'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>com.apple.private.security.no-container</key><true/></dict></plist>
 P
+# oneios-oslog: the same, and the unified log's live stream. 24A446's diagnosticd gives it to a client entitled
+# com.apple.private.logging.stream (boolean; "allowing %s (%d) entitled access to stream"); the other two are the
+# names older tools (LLDB's debugserver, logd) were given, harmless where unused.
+ENT_OSLOG=$OUT/entitlements-oslog.plist
+cat > "$ENT_OSLOG" <<'P'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>com.apple.private.security.no-container</key><true/>
+<key>com.apple.private.logging.stream</key><true/>
+<key>com.apple.private.logging.diagnostic</key><true/>
+<key>com.apple.diagnosticd.diagnostic</key><true/>
+</dict></plist>
+P
 
 . "$REPO/scripts/ios/env.sh"
 compile() { "$IOS_DIR/ios-clang" -target "$TARGET" "${WARN[@]}" "$@"; }
-sign() { "$IOS_DIR/ios-sign.py" --identifier "com.oneios.$(basename "$1")" --entitlements "$ENT" "$1" >/dev/null; }
+sign() { "$IOS_DIR/ios-sign.py" --identifier "com.oneios.$(basename "$1")" --entitlements "${2:-$ENT}" "$1" >/dev/null; }
 echo "helpers: SDK $IOS_SDK_VERSION ($IOS_SDK); stubs $([ -f "$IOS_TBD/usr/lib/libSystem.B.tbd" ] && echo "$IOS_TBD" || echo "none: the SDK's own"); $("$IOS_CLANG" --version | head -1)"
 
 compile "$HERE/oneios-init.c" -o "$OUT/oneios-init"
@@ -50,10 +65,13 @@ compile "$HERE/oneios-bootstat.c" -o "$OUT/oneios-bootstat"
 compile "$HERE/oneios-seed.c" -o "$OUT/oneios-seed"
 compile "$HERE/oneios-mg.c" -framework CoreFoundation -o "$OUT/oneios-mg"
 compile "$HERE/oneios-thermal.c" -framework IOKit -framework CoreFoundation -o "$OUT/oneios-thermal"
+compile "$HERE/oneios-oslog.c" -o "$OUT/oneios-oslog"
 for name in oneios-init oneios-bootstat oneios-seed oneios-mg oneios-thermal; do sign "$OUT/$name"; done
-rm -f "$ENT"
+sign "$OUT/oneios-oslog" "$ENT_OSLOG"
+rm -f "$ENT" "$ENT_OSLOG"
+cp "$HERE/oslog.conf" "$OUT/oslog.conf"
 # The same reader the image build uses: fails on a file that is not signed, says the architecture and page size.
-python3 -I "$HERE/../tweak" cdhash "$OUT/oneios-init" "$OUT/oneios-bootstat" "$OUT/oneios-seed" "$OUT/oneios-mg" "$OUT/oneios-thermal" | tee "$OUT/cdhashes.txt"
+python3 -I "$HERE/../tweak" cdhash "$OUT/oneios-init" "$OUT/oneios-bootstat" "$OUT/oneios-seed" "$OUT/oneios-mg" "$OUT/oneios-thermal" "$OUT/oneios-oslog" | tee "$OUT/cdhashes.txt"
 if grep -v -q 'arm64e pages=4096' "$OUT/cdhashes.txt"; then
   echo "build.sh: a helper is not arm64e with 4 KiB signature pages (lines above)" >&2; exit 1
 fi
