@@ -1,0 +1,302 @@
+OneiOS, stack 555b13d (NativeMetal 935c468), patches-555b13d/NativeMetal/0015: OpenGL ES programs. A GLSL program's shaders
+become functions of this plug-in, so the pipelines AppleMetalGLRenderer makes of them are made instead of refused.
+Upstream: none (OneiOS).
+What: the device answers the four private GL IR selectors itself (newFunctionWithGLESIR:inputsDescription:functionType:,
+which iOS 27's renderer sends, and newFunctionWithGLIR:inputsDescription:functionType:, newFunctionWithGLESIR:functionType:,
+newFunctionWithGLIR:functionType:). The IR (a u32 length, then bytes that begin with a u32 tag; a GLSL program is tag 3, a
+recorded stream of LLVM C API calls) is turned into an LLVM module by the system's own converter, the one MTLCompiler loads
+for the same bytes when Apple's driver builds such a pipeline: libGLVMPlugin.dylib's oglCodeGenServiceGenerateIR. The
+module is AIR (entry "#main" in !air.vertex / !air.fragment, triple air64-apple-ios); libGPUCompiler's
+MTLWriteAIRBitcodeToMemoryBuffer writes it as bitcode (version 0, the writer's default), and the bridge takes bare AIR
+bitcode as a library (nmb_library_new, air: the call the bridge's own fixtures and its scanout kernel use); where the
+bridge refuses that bitcode, the module as LLVM's own writer wrote it is tried. The function is the library's entry of the stage asked
+for; its bitCodeHash is the SHA-256 of the IR, as Metal's own GL functions have it (the renderer's function cache is keyed
+by it). Before the conversion two metadata strings of the stream are respelled ("OpenGL ES GLSL" -> "Metal",
+"air.compile.native_double_disable" -> "air.compile.denorms_disable"): the translator's reader of AIR metadata takes a
+closed set and refused both. An IR that cannot be made here (another tag, a converter that is not found, AIR the bridge
+refuses) is left to _MTLDevice's own answer, as before this patch, with a line in the log.
+Why: GL Probe v10 on the phone (run-parity1, 2026-12-04): contexts, framebuffers and clears work with 0013, and every draw
+with a program is dropped: "pipeline refused: foreign function" (Apple's _MTLFunctionInternal over MTLLibraryDataWithGLIR).
+Delta's and Geometry Dash's views are black for the same reason.
+Checked without a phone: the two IRs GL Probe saved (its triangle's vertex and fragment shaders) read by
+userland/metal/tools/glir2ll.py (the stream's format, from the system's readers), assembled with llvm-as and compiled by
+this stack's metal2vulkan (555b13d + the bridge's and the board's patches) as one render pipeline: SPIR-V that spirv-val
+passes; unrespelled, the translator refuses them at air.language_version and then at air.compile_options
+(userland/metal/tests/glir-check.py). The respelling function was compiled alone and gives the same bytes as the script's.
+NOT checked: the Objective-C++ here was never compiled with the real SDK before its CI (only against stand-in headers),
+and the converter's and the writer's calls were read from the shared cache (24A446), not run; the check above assembled
+the modules with llvm-as, so the AIR writer's own bitcode of a GL module has not been through the translator yet.
+Switch: oneios-gl-programs=0 (ONEIOS_GL_PROGRAMS=0) leaves the functions Apple's, as before the patch. oneios-gl-dump=1
+(ONEIOS_GL_DUMP=1), a diagnostic: every program's IR, module text and AIR are written to the process's temporary directory
+(oneios-gl/<digest>.glir, .ll, .air); the first eight programs the bridge refuses are written without it.
+Risk: none for Metal clients (they send none of the four selectors; nothing else changes). For a GL app: the converter runs
+in the app (libGLVMPlugin, GPUCompiler's libLLVM and libGPUCompiler are loaded into it at its first program, from the shared
+cache), and a stream it cannot read aborts the process as it would abort Apple's compiler service; the stream is the one
+GLEngine wrote in the same process. Programs with uniforms read through the buffer argument compile in the same check
+(a hand-made variant); textures, varyings and discard are not seen yet: a refusal is logged with the translator's reason and
+the program is written out. Removable: yes (ONEIOS_METAL_SKIP=opengl-es-programs); independent of 0013 (which it needs to
+be of any use: without 0013 no GL context is made).
+
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index 56e6734..8c142b9 100755
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -5573,6 +5573,232 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
+ @protocol NBOriginalStitching
+ - (NSString *)newDagStringWithGraphs:(NSArray<MTLFunctionStitchingGraph *> *)graphs;
+ @end
++// OneiOS (OpenGL ES programs): iOS's OpenGL ES (GLEngine, AppleMetalGLRenderer) compiles a GLSL program in the app and hands each
++// shader to the device as "GL IR" with the private newFunctionWithGLESIR:inputsDescription:functionType:. The IR argument is no
++// object: a u32 length, then that many bytes, which begin with a u32 tag (3: a recorded stream of LLVM C API calls, what GLSL
++// programs are; 0: LLVM bitcode; 1, 2: fixed-function vertex and fragment state). _MTLDevice's own answer keeps the bytes in a
++// function of Apple's (_MTLFunctionInternal over MTLLibraryDataWithGLIR) for its compiler service to turn into a module when a
++// pipeline is built (MTLCompiler's moduleFromOpenGLBitcode); a pipeline here refused that function as foreign, so every draw with
++// a program was dropped (GL Probe v10, Delta, Geometry Dash: clears reach the screen, draws do not).
++// The module is made here instead, by the system's own converter, the one MTLCompiler loads for the same bytes:
++// libGLVMPlugin.dylib's oglCodeGenServiceGenerateIR(llvm::LLVMContext &, bytes, length) answers an llvm::Module, AIR as Metal's
++// front end emits it (the entry "#main" in !air.vertex or !air.fragment, the triple air64-apple-ios). libGPUCompiler's
++// MTLWriteAIRBitcodeToMemoryBuffer(module, 0) writes it as a metallib's bitcode is written (0: the writer's default version,
++// which MTLCompiler's getSerializedModule passes for a compiler of the default LLVM; 3 to 6 are for the LLVMs of particular
++// driver compilers), and the bridge takes bare AIR bitcode as a library (nmb_library_new, air). Where the bridge refuses
++// that bitcode, the module as LLVM's own writer wrote it (LLVMWriteBitcodeToMemoryBuffer, taken before the AIR writer
++// normalizes the module) is tried. The LLVM the converter links (GPUCompiler.framework's libLLVM, found through the
++// converter's own handle) makes the context and frees the module.
++// Two of the module's strings are respelled before the converter reads the stream (glProgramRespelled): the translator's
++// reader of AIR metadata takes a closed set, and a GL module names its language "OpenGL ES GLSL" and states
++// "air.compile.native_double_disable", neither of which is in it (metal2vulkan-air: Abi(BadValue) at air.language_version,
++// then Abi(UnknownKey) at air.compile_options; with the two respelled GL Probe's triangle compiles to SPIR-V that
++// spirv-val passes, userland/metal/tests/glir-check.py). Respelled here and not in the translator: a translator patch
++// changes its source digest, which empties every process's cache of translations once.
++// One conversion at a time, on a thread with a large stack (the converter is the compiler's code, see onLargeStack).
++// Switches: ONEIOS_GL_PROGRAMS=0 (the boot argument oneios-gl-programs=0) leaves the functions Apple's, as before;
++// ONEIOS_GL_DUMP=1 (oneios-gl-dump=1) writes every program's IR, its module as LLVM text and its AIR bitcode to
++// <the process's temporary directory>/oneios-gl/<digest>.glir, .ll, .air. The first eight programs the bridge refuses are
++// written there without the switch.
++struct NBGLConverter {
++ void *(*generate)(void *,const void *,size_t)=nullptr;   // llvm::Module *oglCodeGenServiceGenerateIR(llvm::LLVMContext &,const void *,size_t)
++ void *(*contextCreate)(void)=nullptr;                    // LLVMContextCreate
++ void (*contextDispose)(void *)=nullptr;                  // LLVMContextDispose
++ void (*moduleDispose)(void *)=nullptr;                   // LLVMDisposeModule
++ void *(*writeAIR)(void *,unsigned)=nullptr;              // LLVMMemoryBufferRef MTLWriteAIRBitcodeToMemoryBuffer(LLVMModuleRef,unsigned)
++ void *(*writeBitcode)(void *)=nullptr;                   // LLVMWriteBitcodeToMemoryBuffer, where the AIR writer is not found
++ const char *(*bufferStart)(void *)=nullptr;              // LLVMGetBufferStart
++ size_t (*bufferSize)(void *)=nullptr;                    // LLVMGetBufferSize
++ void (*bufferDispose)(void *)=nullptr;                   // LLVMDisposeMemoryBuffer
++ char *(*print)(void *)=nullptr;                          // LLVMPrintModuleToString
++ void (*disposeMessage)(char *)=nullptr;                  // LLVMDisposeMessage
++ char missing[96]={};                                     // what was not found; empty when the converter can be used
++};
++static const NBGLConverter &glConverter() {
++ static NBGLConverter c;
++ static dispatch_once_t once;
++ dispatch_once(&once,^{
++  static const char kPlugin[]="/System/Library/Frameworks/OpenGLES.framework/libGLVMPlugin.dylib";
++  void *plugin=dlopen(kPlugin,RTLD_NOW|RTLD_LOCAL);
++  if(!plugin){strlcpy(c.missing,"libGLVMPlugin.dylib",sizeof c.missing);return;}
++  // dlsym on the converter's handle also searches the libraries it links: the LLVM whose modules it makes.
++  struct {const char *name;void **slot;} wanted[]={
++   {"oglCodeGenServiceGenerateIR",(void **)&c.generate},{"LLVMContextCreate",(void **)&c.contextCreate},
++   {"LLVMContextDispose",(void **)&c.contextDispose},{"LLVMDisposeModule",(void **)&c.moduleDispose},
++   {"LLVMGetBufferStart",(void **)&c.bufferStart},{"LLVMGetBufferSize",(void **)&c.bufferSize},
++   {"LLVMDisposeMemoryBuffer",(void **)&c.bufferDispose}};
++  for(const auto &w:wanted)if(!(*w.slot=dlsym(plugin,w.name))){strlcpy(c.missing,w.name,sizeof c.missing);return;}
++  c.writeBitcode=(void *(*)(void *))dlsym(plugin,"LLVMWriteBitcodeToMemoryBuffer");
++  c.print=(char *(*)(void *))dlsym(plugin,"LLVMPrintModuleToString");
++  c.disposeMessage=(void (*)(char *))dlsym(plugin,"LLVMDisposeMessage");
++  // The AIR writer is libGPUCompiler's, beside that LLVM (GPUCompiler.framework/Versions/N/Libraries).
++  Dl_info info;
++  if(dladdr((const void *)c.contextCreate,&info) && info.dli_fname) {
++   std::string path=info.dli_fname;
++   const size_t slash=path.rfind('/');
++   if(slash!=std::string::npos) {
++    path.replace(slash+1,std::string::npos,"libGPUCompiler.dylib");
++    if(void *compiler=dlopen(path.c_str(),RTLD_NOW|RTLD_LOCAL))
++     c.writeAIR=(void *(*)(void *,unsigned))dlsym(compiler,"MTLWriteAIRBitcodeToMemoryBuffer");
++   }
++  }
++  if(!c.writeAIR && !c.writeBitcode){strlcpy(c.missing,"MTLWriteAIRBitcodeToMemoryBuffer",sizeof c.missing);return;}
++  NBLOG(@"native-metal: GL programs: the system's converter is loaded (%s; AIR writer %s)",kPlugin,c.writeAIR?"found":"not found, LLVM's bitcode writer");
++ });
++ return c;
++}
++// A recorded stream (tag 3) with the strings the translator's reader refuses respelled as ones it takes. In the stream a
++// metadata string is the byte 0x1c, the text and a NUL, and nothing in it holds a byte offset or the stream's size (the
++// header counts operations, values, types and blocks), so a string may change its length.
++//   "OpenGL ES GLSL" / "OpenGL GLSL" -> "Metal": !air.language_version's name; its numbers stay (GLSL ES 1.00 reads as
++//       Metal 1.0.0, 3.00 as 3.0.0: the translator reads the version for one thing, what discard_fragment means: before
++//       2.3 the fragment ends there, from 2.3 it goes on as a helper; in both it writes nothing, which is GLSL's discard)
++//   "air.compile.native_double_disable" -> "air.compile.denorms_disable": an option the module states anyway (a repeated
++//       option states nothing new); GLSL ES has no double
++static std::string glProgramRespelled(const uint8_t *bytes,size_t length) {
++ std::string stream((const char *)bytes,length);
++ static const char *const spelled[][2]={
++  {"OpenGL ES GLSL","Metal"},{"OpenGL GLSL","Metal"},{"air.compile.native_double_disable","air.compile.denorms_disable"}};
++ for(const auto &pair:spelled) {
++  std::string from(1,'\x1c'),to(1,'\x1c');
++  from+=pair[0];from.push_back('\0');to+=pair[1];to.push_back('\0');
++  for(size_t at=stream.find(from,28);at!=std::string::npos;at=stream.find(from,at+to.size()))stream.replace(at,from.size(),to);
++ }
++ return stream;
++}
++// The AIR bitcode of a GL IR (`bytes` begin with the tag), with `text` the module as LLVM text and with `plain` the module as
++// LLVM's own bitcode writer writes it (nil where the AIR writer was not found: the answer is then that); nil with `failure`.
++static NSData *glProgramAIR(const void *bytes,size_t length,NSString **text,NSData **plain,NSString **failure) {
++ if(glConverter().missing[0]) {
++  *failure=[NSString stringWithFormat:@"the system's GL converter is not available (%s)",glConverter().missing];return nil;
++ }
++ static std::mutex lock;
++ const bool wantText=text!=nullptr;
++ __block NSData *air=nil,*other=nil;
++ __block NSString *printed=nil,*why=nil;
++ {
++  std::lock_guard<std::mutex> guard(lock);
++  onLargeStack(^{
++   const NBGLConverter &c=glConverter();
++   void *context=c.contextCreate();
++   if(!context){why=@"no LLVM context";return;}
++   void *module=c.generate(context,bytes,length);
++   if(!module) {
++    why=@"the converter made no module";
++   } else {
++    if(wantText && c.print && c.disposeMessage)if(char *listing=c.print(module)) {
++     printed=[[NSString alloc] initWithBytes:listing length:strlen(listing) encoding:NSUTF8StringEncoding]?:
++             [[NSString alloc] initWithBytes:listing length:strlen(listing) encoding:NSISOLatin1StringEncoding];
++     c.disposeMessage(listing);
++    }
++    // LLVM's writer first: the AIR writer normalizes the module in place.
++    if(c.writeBitcode)if(void *buffer=c.writeBitcode(module)) {
++     if(c.bufferStart(buffer) && c.bufferSize(buffer))other=[NSData dataWithBytes:c.bufferStart(buffer) length:c.bufferSize(buffer)];
++     c.bufferDispose(buffer);
++    }
++    if(c.writeAIR)if(void *buffer=c.writeAIR(module,0)) {
++     if(c.bufferStart(buffer) && c.bufferSize(buffer))air=[NSData dataWithBytes:c.bufferStart(buffer) length:c.bufferSize(buffer)];
++     c.bufferDispose(buffer);
++    }
++    if(!air){air=other;other=nil;}
++    if(!air)why=@"the module was not written as bitcode";
++    c.moduleDispose(module);
++   }
++   c.contextDispose(context);
++  });
++ }
++ if(text)*text=printed;
++ *plain=other;
++ *failure=why;
++ return air;
++}
++static void glProgramDump(NSString *name,NSData *ir,NSString *text,NSData *air) {
++ NSString *directory=[NSTemporaryDirectory() stringByAppendingPathComponent:@"oneios-gl"];
++ [[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil];
++ NSString *base=[directory stringByAppendingPathComponent:name];
++ [ir writeToFile:[base stringByAppendingString:@".glir"] atomically:YES];
++ if(text)[text writeToFile:[base stringByAppendingString:@".ll"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
++ if(air)[air writeToFile:[base stringByAppendingString:@".air"] atomically:YES];
++ static std::atomic<int> told{0};
++ if(told.fetch_add(1)<4)NBLOG(@"native-metal: GL programs: written %@.glir%s%s",base,text?", .ll":"",air?", .air":"");
++}
++// The function of a GL IR as the device is given it (`ir`: a u32 length, then the bytes); nil where it is not made here.
++static id<MTLFunction> glProgramFunction(const void *ir,NSUInteger type) {
++ static const bool off=[]{const char *v=getenv("ONEIOS_GL_PROGRAMS");return v && !strcmp(v,"0");}();
++ static const bool dumpAll=[]{const char *v=getenv("ONEIOS_GL_DUMP");return v && !strcmp(v,"1");}();
++ static std::atomic<int> told{0},refused{0};
++ if(off || !ir || !gDevice)return nil;
++ uint32_t length=0,tag=0;memcpy(&length,ir,4);
++ if(length>=4)memcpy(&tag,(const uint8_t *)ir+4,4);
++ // What the converter reads without checking: a stream's header (tag 3) is 28 bytes; the fixed-function states (1, 2) are
++ // structures it trusts; an ARB program (4) is not made from these bytes at all.
++ const bool known=(tag==3 && length>=28) || ((tag==0 || tag==0x0b17c0deu) && length>=12) || ((tag==1 || tag==2) && length>=8);
++ if(!known) {
++  if(refused.fetch_add(1)<8)NBLOG(@"native-metal: GL program of %u bytes, tag %#x: not a form made here; left to Metal",length,tag);
++  return nil;
++ }
++ const uint8_t *bytes=(const uint8_t *)ir+4;
++ unsigned char digest[CC_SHA256_DIGEST_LENGTH];
++ CC_SHA256(ir,(CC_LONG)length+4,digest);
++ char name[20];
++ for(int i=0;i<8;i++)snprintf(name+2*i,3,"%02x",digest[i]);
++ NSString *text=nil,*failure=nil;
++ const uint64_t began=nowUs();
++ const std::string respelled=tag==3?glProgramRespelled(bytes,length):std::string();
++ NSData *plain=nil;
++ NSData *air=tag==3?glProgramAIR(respelled.data(),respelled.size(),&text,&plain,&failure):glProgramAIR(bytes,length,&text,&plain,&failure);
++ NmbLibrary *handle=air?nmb_library_new(gDevice,air.bytes,air.length,true):nullptr;
++ const char *written="the AIR writer's bitcode";
++ if(air && !handle) {
++  failure=[NSString stringWithFormat:@"the bridge refused its AIR: %@",lastError()];
++  if(plain && (handle=nmb_library_new(gDevice,plain.bytes,plain.length,true))) {
++   static std::atomic<int> saidPlain{0};
++   if(saidPlain.fetch_add(1)<4)NBLOG(@"native-metal: GL program %s: taken as LLVM's own bitcode (as the AIR writer's: %@)",name,failure);
++   air=plain;written="LLVM's own bitcode";failure=nil;
++  }
++ }
++ NBFunction *function=nil;
++ if(handle) {
++  NBLibrary *library=[NBLibrary new];library.handle=handle;
++  // The entry of the stage asked for ("#main", the module's only one), by its stage and not by its name.
++  NBFunction *first=nil;
++  for(NSString *entry in [(id<MTLLibrary>)library functionNames]) {
++   NBFunction *candidate=(NBFunction *)[(id<MTLLibrary>)library newFunctionWithName:entry];
++   if(!candidate)continue;
++   if(!first)first=candidate;
++   if((NSUInteger)candidate.functionType==type){function=candidate;break;}
++  }
++  if(!function)function=first;
++  if(!function)failure=[NSString stringWithFormat:@"its AIR has no entry point: %@",lastError()];
++ }
++ if(!function) {
++  const int n=refused.fetch_add(1);
++  if(n<32)NBLOG(@"native-metal: GL program %s (type %lu, %u IR bytes): %@; left to Metal, whose function no pipeline here takes",name,(unsigned long)type,length,failure);
++  noteProblem([NSString stringWithFormat:@"GL program: %@",[failure substringToIndex:MIN(failure.length,(NSUInteger)120)]]);
++  if(dumpAll || n<8)glProgramDump(@(name),[NSData dataWithBytes:ir length:(NSUInteger)length+4],text,air);
++  return nil;
++ }
++ // _MTLFunction's bitCodeHash as Metal's own GL functions have it, the SHA-256 of the length and the bytes: the renderer's
++ // function cache (GLRFunctionCache) is keyed by it, so one program linked twice is one function and one pipeline there.
++ function.bitCodeHashData=[NSData dataWithBytes:digest length:sizeof digest];
++ if(dumpAll)glProgramDump(@(name),[NSData dataWithBytes:ir length:(NSUInteger)length+4],text,air);
++ if(told.fetch_add(1)<8)
++  NBLOG(@"native-metal: GL program %s: %@ function %@ from %u IR bytes (tag %u), %lu bytes of %s, %llu us",name,
++        function.functionType==MTLFunctionTypeVertex?@"vertex":function.functionType==MTLFunctionTypeFragment?@"fragment":@"other",
++        function.name,length,tag,(unsigned long)air.length,written,(unsigned long long)(nowUs()-began));
++ return (id<MTLFunction>)function;
++}
++// _MTLDevice's own answer to one of the four GL IR selectors (the bytes kept for Apple's compiler service), for an IR not made here.
++static id glProgramOriginal(id device,SEL selector,const void *ir,id inputs,NSUInteger type,bool withInputs) {
++ Class base=objc_getClass("_MTLDevice");
++ Method method=base?class_getInstanceMethod(base,selector):nullptr;
++ if(!method)return nil;
++ IMP original=method_getImplementation(method);
++ // The answer is owned (a new... method) and is taken over as owned: read as a plain pointer, so that nothing retains it twice.
++ void *made=withInputs?((void *(*)(id,SEL,const void *,id,NSUInteger))original)(device,selector,ir,inputs,type)
++                      :((void *(*)(id,SEL,const void *,NSUInteger))original)(device,selector,ir,type);
++ return (__bridge_transfer id)made;
++}
+ @interface NBDeviceMethods : NSObject
+ @end
+ static void fillBaseLimits(id device);
+@@ -5930,6 +6156,25 @@ static void reportUnreadableLibrary(NSString *path) {
+   if(handler)handler(library,error);
+  });
+ }
++// OneiOS (OpenGL ES programs, see glProgramFunction): the four selectors AppleMetalGLRenderer and GLEngine may make a function
++// with (iOS 27 sends newFunctionWithGLESIR:inputsDescription:functionType:). The inputs description (a dispatch data, empty for
++// the programs seen) is Apple's compiler's and is not read.
++- (id<MTLFunction>)newFunctionWithGLESIR:(const void *)ir inputsDescription:(id)inputs functionType:(NSUInteger)type {
++ if(id<MTLFunction> function=glProgramFunction(ir,type))return function;
++ return glProgramOriginal(self,_cmd,ir,inputs,type,true);
++}
++- (id<MTLFunction>)newFunctionWithGLIR:(const void *)ir inputsDescription:(id)inputs functionType:(NSUInteger)type {
++ if(id<MTLFunction> function=glProgramFunction(ir,type))return function;
++ return glProgramOriginal(self,_cmd,ir,inputs,type,true);
++}
++- (id<MTLFunction>)newFunctionWithGLESIR:(const void *)ir functionType:(NSUInteger)type {
++ if(id<MTLFunction> function=glProgramFunction(ir,type))return function;
++ return glProgramOriginal(self,_cmd,ir,nil,type,false);
++}
++- (id<MTLFunction>)newFunctionWithGLIR:(const void *)ir functionType:(NSUInteger)type {
++ if(id<MTLFunction> function=glProgramFunction(ir,type))return function;
++ return glProgramOriginal(self,_cmd,ir,nil,type,false);
++}
+ // Function stitching (Core Image makes its kernels so: a DAG of ci_stdlib_stitchable's functions with builtin and buffer nodes) is the
+ // front end's request 14, as Metal's own MTLLibraryBuilder writes it: u32 fourcc tags, 'dag ' and the graphs' DAG text NUL-terminated,
+ // 'numf' and the u32 count of functions, then for each function 'bitc', the u32 size and its wrapped bitcode. The reply is a metallib

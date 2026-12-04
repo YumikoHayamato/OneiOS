@@ -18,6 +18,8 @@
 # Both use external/mesa-droidvm cecc0e9, NativeAdreno, NativeMobileDisplay and AdrenoPM4 (the base pins them the same).
 # OpenGL ES (AppleMetalGLRenderer's calls, userland/glprobe): the patch patches-555b13d/NativeMetal/0013 on 555b13d, staging
 # edits of the frontend in `stage` on 624bab3 (the same answers; the two frontends differ where they go).
+# OpenGL ES programs (GLSL: every draw with a shader), 555b13d only: patches-555b13d/NativeMetal/0015 (the system's own GL IR
+# converter makes each shader AIR for the bridge; tools/glir2ll.py reads the IR here, tests/glir-check.py checks the path).
 #
 # What is built (docs/gpu.md section 7, docs/userland.md 7.1):
 #   libvulkan_freedreno.dylib   Mesa's Turnip (external/mesa-droidvm cecc0e9 + the base's patches/mesa, the list of

@@ -48,6 +48,12 @@
 //                              multisampling in any process: less GPU work, no antialiased edges), which take18's stack did not
 //   oneios-client-block-mib=N  METAL2VULKAN_BLOCK_MIB=N in every process but the render server (4, 8, 16, 32 or 64): the
 //                              runtime's pooled block. Without it 8, and 16 in WebKit's GPU process; 64 is the base's (take25)
+//   oneios-gl-programs=0       ONEIOS_GL_PROGRAMS=0: OpenGL ES programs stay Apple's GL IR functions, which no pipeline here
+//                              takes (every draw with a program dropped, as before NativeMetal 0015); ON without it: the
+//                              system's converter makes each one AIR, which the bridge takes as a library
+//   oneios-gl-dump=1           ONEIOS_GL_DUMP=1 (NativeMetal 0015, a diagnostic): each OpenGL ES program's IR, its module as LLVM
+//                              text and its AIR bitcode written to the app's temporary directory (oneios-gl/<digest>.glir,
+//                              .ll, .air); the first eight the bridge refuses are written without it
 // Read by the plug-in itself, in NativeMetal 0002 (said in the line below when set, nothing is set here):
 //   oneios-ycbcr-planes=0      the base's gpu-ycbcr-planes=0: two-plane YCbCr surface textures keep their converted image, in
 //                              every process
@@ -116,6 +122,8 @@ __attribute__((constructor)) static void apply() {
         {"oneios-prewarm=1", "ONEIOS_PREWARM", "1"},
         {"oneios-prewarm-archive=0", "ONEIOS_PREWARM_ARCHIVE", "0"},   // take23, NativeMetal 0011
         {"oneios-res-log=1", "ONEIOS_RES_LOG", "1"},                   // take23, NativeMetal 0011 (a diagnostic)
+        {"oneios-gl-programs=0", "ONEIOS_GL_PROGRAMS", "0"},           // NativeMetal 0015 (OpenGL ES programs)
+        {"oneios-gl-dump=1", "ONEIOS_GL_DUMP", "1"},                   // NativeMetal 0015 (a diagnostic)
     };
     for (const Flag &flag : flags)
         if (bootWord(args, flag.word)) {

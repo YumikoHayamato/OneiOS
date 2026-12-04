@@ -1357,6 +1357,8 @@ or the dispatch input `stack`, builds the other (run 46049251449, the branch's f
 | NativeMetal 0018 (take20) | `NativeMetal/0009-render-pipelines-kept-and-made-at-boot` | unchanged; OFF; the base has a warm pass of its own (below) |
 | - | `NativeMetal/0010-pipeline-wait-bounded-switch` | new, OFF: `oneios-pipeline-wait-ms=N` |
 | - | `NativeMetal/0012-prime-key-and-cache-line-by-compiler-ids` | new, no switch: the priming pass's key ends in Turnip's pipeline cache id, not its dylib's LC_UUID; the `shader cache` line (below) |
+| staging edits of the frontend (OpenGL ES, 02-03/12) | `NativeMetal/0013-opengl-es-renderer-calls` | the same answers as a patch: `935c468`'s frontend differs at three of the five places |
+| - | `NativeMetal/0015-opengl-es-programs` | new, ON (`oneios-gl-programs=0` turns it off; `oneios-gl-dump=1` writes each program out): a GLSL program's shaders (GL IR, `newFunctionWithGLESIR:inputsDescription:functionType:`) are made AIR by the system's own converter (`libGLVMPlugin.dylib`, `oglCodeGenServiceGenerateIR`) and taken by the bridge as libraries, so AppleMetalGLRenderer's pipelines are made instead of refused as "foreign function"; no Metal client sends those selectors. `userland/metal/tools/glir2ll.py` reads the IR's format, `userland/metal/tests/glir-check.py` compiles GL Probe's two IRs with the stack's translator |
 | metal2vulkan 0001 (YCbCr planes) | dropped | bridge patch 0040 makes such textures over their planes in every process |
 | metal2vulkan 0002-0004 | dropped | the base's `patches/metal2vulkan` 0040-0042 |
 | metal2vulkan 0005, 0006, 0007 | dropped | `555b13d`'s `spares.rs` and bridge 0040's room thread and pressure path; no knob (`oneios-pool-cut`, `oneios-idle-spares` are gone) |
