@@ -228,22 +228,25 @@ def check_frontend(path):
     # the patch's lines inside the encoder's setters, where a pass is begun and where a pipeline is refused: each a block or a
     # pair of lines of its own, parsed here inside stand-in functions with the names those places have
     blocks = re.findall(r'^ \{// OneiOS \(OpenGL ES programs\).*?^ \}\n', source, re.M | re.S)
-    lines = re.findall(r'^ \{void glProgram\w+\([^;]*;glProgram\w+\([^;]*;\}.*\n', source, re.M)
+    lines = re.findall(r'^ \{(?:void|NSUInteger) glProgram\w+\([^;]*;[^;]*glProgram\w+\([^;]*;\}.*\n', source, re.M)
+    draws = re.findall(r'^ if\(\(NSUInteger\)t>MTLPrimitiveTypeTriangleStrip\) \{   // OneiOS.*?^ \}\n', source, re.M | re.S)
     answers = re.findall(r'^- \(\w+\)(?:set(?:ViewportTransformEnabled|AlphaTestReferenceValue|PrimitiveRestartEnabled|DepthCleared|StencilCleared)\b'
                          r'|(?:reads|writes)(?:Depth|Stencil) |canGenerateMipmapLevels ).*\n', source, re.M)
     answers += re.findall(r'^- \(void\)setColorResolveTexture:.*?^\}\n', source, re.M | re.S)
     blit = re.findall(r'^- \(void\)copyFromTexture:[^{]*options:\(MTLBlitOption\)options \{\n \(void\)options;\n.*?^\}\n', source, re.M | re.S)
     calls = re.findall(r'^  void glProgram(?:Pass|PipelineRefused)\(.*\n  glProgram.*\n', source, re.M)
-    found = (len(blocks), len(lines), len(answers), len(blit), len(calls))
-    if found != (5, 5, 12, 1, 2):
-        sys.exit('glir-check: %s: NativeMetal 0015 outside its section: %r blocks, lines, answers, copies, calls found, (5, 5, 12, 1, 2) expected'
+    found = (len(blocks), len(lines), len(answers), len(blit), len(calls), len(draws))
+    if found != (5, 6, 12, 1, 2, 2):
+        sys.exit('glir-check: %s: NativeMetal 0015 outside its section: %r blocks, lines, answers, copies, calls, draws found, (5, 6, 12, 1, 2, 2) expected'
                  % (path, found))
     parts.append('@interface NBRenderEncoder : NSObject\n@end\n@implementation NBRenderEncoder\n%s%s'
                  '- (void)hunks:(MTLViewport)v scissor:(MTLScissorRect)r winding:(MTLWinding)w step:(uint32_t)step surface:(IOSurfaceRef)surface\n'
-                 '   texture:(MTLTextureDescriptor *)d out:(NmbTextureDescriptor *)out {\n%s (void)v;(void)r;(void)w;\n}\n@end\n'
+                 '   texture:(MTLTextureDescriptor *)d out:(NmbTextureDescriptor *)out {\n%s (void)v;(void)r;(void)w;\n}\n'
+                 '- (void)draws:(MTLPrimitiveType)t s:(NSUInteger)s n:(NSUInteger)n i:(NSUInteger)i b:(id<MTLBuffer>)b k:(MTLIndexType)k o:(NSUInteger)o\n'
+                 '   v:(NSInteger)v bi:(NSUInteger)bi base:(NSUInteger)base {\n%s}\n@end\n'
                  'static void calls(id made,MTLRenderPassDescriptor *d,id t0,MTLRenderPipelineDescriptor *p,NSString *why) {\n%s}\n'
-                 'static void lines(NSInvocation *invocation,uint32_t format,bool made,id state,MTLDepthStencilDescriptor *d,NSString *what) {\n%s}\n'
-                 % (''.join(answers), ''.join(blit), ''.join(blocks),
+                 'static void lines(NSInvocation *invocation,uint32_t format,bool made,id state,MTLDepthStencilDescriptor *d,NSString *what,MTLTextureType type) {\n%s}\n'
+                 % (''.join(answers), ''.join(blit), ''.join(blocks), draws[0].replace('(self,(NSUInteger)t,s,n,i,b)', '(self,(NSUInteger)t,s,n,i,base)') + draws[1],
                     ''.join(calls).replace('glProgramPipelineRefused(d,why)', 'glProgramPipelineRefused(p,why)'), ''.join(lines)))
     with tempfile.TemporaryDirectory(prefix='glir-check-') as folder:
         unit = os.path.join(folder, 'hunk.mm')

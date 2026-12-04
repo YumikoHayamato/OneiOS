@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <dlfcn.h>
 #include <algorithm>
+#include <vector>
 #include <set>
 #include <fcntl.h>
 #include <unistd.h>
@@ -101,8 +102,22 @@ enum {MTLStencilOperationKeep=0,MTLCompareFunctionAlways=7};
 @interface MTLDepthStencilDescriptor : NSObject
 @property NSUInteger depthCompareFunction; @property BOOL depthWriteEnabled; @property(readonly) MTLStencilDescriptor *frontFaceStencil,*backFaceStencil;
 @end
+typedef enum : NSUInteger {MTLPrimitiveTypeTriangle=3,MTLPrimitiveTypeLineStrip=2,MTLPrimitiveTypeTriangleStrip=4} MTLPrimitiveType;
+typedef enum : NSUInteger {MTLIndexTypeUInt16=0,MTLIndexTypeUInt32=1} MTLIndexType;
+typedef enum : NSUInteger {MTLTextureType2D=2,MTLTextureType2DArray=3,MTLTextureType2DMultisample=4,MTLTextureType2DMultisampleArray=8} MTLTextureType;
+enum {MTLResourceStorageModeShared=0};
+@protocol MTLBuffer
+@property(readonly) void *contents; @property(readonly) NSUInteger length;
+@end
+@protocol MTLDevice
+- (id<MTLBuffer>)newBufferWithBytes:(const void *)b length:(NSUInteger)l options:(NSUInteger)o;
+@end
+static id gDeviceObject;
+static bool singleSample() {return true;}
 @protocol MTLRenderCommandEncoder
 - (void)setFrontFacingWinding:(MTLWinding)w;
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)n indexType:(MTLIndexType)k indexBuffer:(id<MTLBuffer>)b indexBufferOffset:(NSUInteger)o
+                instanceCount:(NSUInteger)i baseVertex:(NSInteger)v baseInstance:(NSUInteger)bi;
 @end
 @interface MTLRenderPassColorAttachmentDescriptor : NSObject
 @property NSUInteger level,loadAction; @property(readonly) id<MTLTexture> texture;
