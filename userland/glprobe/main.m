@@ -860,7 +860,11 @@ static CIProbe *gCI;
   say(@"== the plug-in's oneios-gl/programs.log (its end)\n%@", notes.length ? notes : @"(none)");
   // last, after the log above is in the report: ES 1's fixed function, which the plug-in's converter has never been given
   cocos_es1(self.view, 5);
-  say(@"== done (v13)");
+  // v14: the log's end once more, for what the plug-in said of ES 1's two functions (run-gl4c: the vertex one was not taken)
+  notes = [NSString stringWithContentsOfFile:[NSTemporaryDirectory() stringByAppendingPathComponent:@"oneios-gl/programs.log"] encoding:NSUTF8StringEncoding error:nil];
+  if (notes.length > 3000) notes = [notes substringFromIndex:notes.length - 3000];
+  say(@"== the plug-in's oneios-gl/programs.log after ES 1 (its end)\n%@", notes.length ? notes : @"(none)");
+  say(@"== done (v14)");
   UITextView *t = self.view.subviews.firstObject;
   if ([t isKindOfClass:[UITextView class]]) t.text = gReport;
 }
