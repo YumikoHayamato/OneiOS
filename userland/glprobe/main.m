@@ -7,6 +7,8 @@
 //   3. Metal: the device, and the renderer's own shader library (default.metallib) through our Metal plug-in
 //   4. EAGLContext for ES 1, 2 and 3; with one, glGetString and a draw into a renderbuffer
 // What the frameworks print on stderr meanwhile is shown too.
+// v13 (2026-12-04, after run-gl2: two cocos2d games black with nothing reaching the plug-in): section 10, a cocos2d game's
+// setup in six variants.
 // v12 (2026-12-04, after run-gl1c: Delta's picture upside down): which way up each kind of target is (the layer's drawable,
 // a texture, by a varying and by gl_FragCoord), and Core Image drawn into a GLKView as Delta draws (section 9).
 // v11 (2026-12-04, with the plug-in's NativeMetal 0015): whether each GL IR came back as the plug-in's own function, the
@@ -152,7 +154,7 @@ static id log_glesir(id self, SEL cmd, const void *ir, id inputs, NSUInteger typ
   NSString *base = [NSString stringWithFormat:@"/private/var/mobile/Library/Logs/glprobe-ir-%d", n];
   // v11: the IR and a line are on disk BEFORE the device is asked: the plug-in converts the IR inside this call since
   // NativeMetal 0015 (the system's converter, never run there before), and a crash in it must leave both
-  if (n < 40) {
+  if (n < 64) {
     [data writeToFile:[base stringByAppendingString:@".bin"] atomically:YES];
     if (inputs) {
       NSMutableData *in = [NSMutableData data];
@@ -160,16 +162,16 @@ static id log_glesir(id self, SEL cmd, const void *ir, id inputs, NSUInteger typ
       [in writeToFile:[base stringByAppendingString:@".inputs"] atomically:YES];
     }
   }
-  if (n < 48)
+  if (n < 64)
     say(@"  GLESIR #%d: type %lu, IR %u bytes, head %@, inputs %zu bytes; asking the device", n, (unsigned long)type, len,
         head([data subdataWithRange:NSMakeRange(4, MIN((NSUInteger)len, (NSUInteger)24))]), inLen);
   id fn = gOrigGLESIR ? gOrigGLESIR(self, cmd, ir, inputs, type) : nil;
   // NBFunction is the plug-in's own (the program was converted and a pipeline can take it); _MTLFunctionInternal is
   // Apple's, which the plug-in's pipelines refuse
-  if (n < 48)
+  if (n < 64)
     say(@"  GLESIR #%d: returned %@%@", n, fn ? NSStringFromClass([fn class]) : @"nil",
         [fn isKindOfClass:NSClassFromString(@"NBFunction")] ? @" (the plug-in's: converted)" : fn ? @" (NOT the plug-in's)" : @"");
-  if (n < 40) {
+  if (n < 64) {
     [[NSString stringWithFormat:@"type %lu\nIR %u bytes\ninputs %zu bytes\nreturned %@\n", (unsigned long)type, len, inLen, fn]
         writeToFile:[base stringByAppendingString:@".txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
     // the probe's own call of the system's converter, after the device's answer: a crash here is the converter's with the
@@ -607,6 +609,201 @@ static void probe_programs(void) {
   }
 }
 @end
+// v13: the way a cocos2d game sets itself up (Geometry Dash, Hill Climb Racing: black, with no program ever reaching the
+// plug-in, run-gl2), which nothing above does: a layer in RGB565 or with retained backing, a depth (and stencil)
+// renderbuffer beside the layer's colour one, a multisampled framebuffer resolved into the layer's (APPLE_framebuffer_
+// multisample), a second context of the same sharegroup on another thread, vertices in buffers under a vertex array
+// object drawn with glDrawElements, a texture with mipmaps that is written again after it was drawn, blending; and an
+// ES 1 context drawing with the fixed function. Each is a small square at the bottom of the screen: grey with a green
+// square in its middle (the ES 1 one: black with a cyan triangle), and a RIGHT / WRONG line from its read-back.
+static NSMutableArray *gCocosKept;
+typedef struct { GLfloat x, y, z; GLubyte r, g, b, a; GLfloat u, v; } CocosVertex;
+static void cocos_view(UIView *parent, int index, const char *name, BOOL rgb565, BOOL retained, GLenum depthFormat, int samples, BOOL shared) {
+  if (!gCocosKept) gCocosKept = [NSMutableArray array];
+  CGFloat top = parent.bounds.size.height - 250 + (index / 3) * 110;
+  EAGLView *view = [[EAGLView alloc] initWithFrame:CGRectMake(10 + (index % 3) * 110, top, 100, 100)];
+  view.autoresizingMask = UIViewAutoresizingFlexibleTopMargin;
+  [parent addSubview:view];
+  CAEAGLLayer *layer = (CAEAGLLayer *)view.layer;
+  layer.opaque = YES; layer.contentsScale = 1;
+  layer.drawableProperties = @{kEAGLDrawablePropertyRetainedBacking: @(retained),
+                               kEAGLDrawablePropertyColorFormat: rgb565 ? kEAGLColorFormatRGB565 : kEAGLColorFormatRGBA8};
+  EAGLContext *context = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2];
+  if (!context || ![EAGLContext setCurrentContext:context]) { say(@"cocos \"%s\": no ES 2 context", name); return; }
+  [gCocosKept addObject:view]; [gCocosKept addObject:context];
+  if (index == 0) say(@"extensions: %s", glGetString(GL_EXTENSIONS));
+  // as CCES2Renderer: the framebuffer and its colour renderbuffer attached first, the storage from the layer after
+  GLuint fb = 0, colour = 0, depth = 0, msaaFb = 0, msaaColour = 0, msaaDepth = 0;
+  glGenFramebuffers(1, &fb); glGenRenderbuffers(1, &colour);
+  glBindFramebuffer(GL_FRAMEBUFFER, fb); glBindRenderbuffer(GL_RENDERBUFFER, colour);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, colour);
+  BOOL stored = [context renderbufferStorage:GL_RENDERBUFFER fromDrawable:layer];
+  GLint w = 0, h = 0, format = 0;
+  glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &w);
+  glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &h);
+  glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_INTERNAL_FORMAT, &format);
+  GLenum storageError = glGetError();
+  if (samples) {
+    glGenFramebuffers(1, &msaaFb); glBindFramebuffer(GL_FRAMEBUFFER, msaaFb);
+    glGenRenderbuffers(1, &msaaColour); glBindRenderbuffer(GL_RENDERBUFFER, msaaColour);
+    glRenderbufferStorageMultisampleAPPLE(GL_RENDERBUFFER, samples, rgb565 ? GL_RGB565 : GL_RGBA8_OES, w, h);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, msaaColour);
+  }
+  if (depthFormat) {
+    GLuint *name_ = samples ? &msaaDepth : &depth;
+    glGenRenderbuffers(1, name_); glBindRenderbuffer(GL_RENDERBUFFER, *name_);
+    if (samples) glRenderbufferStorageMultisampleAPPLE(GL_RENDERBUFFER, samples, depthFormat, w, h);
+    else glRenderbufferStorage(GL_RENDERBUFFER, depthFormat, w, h);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, *name_);
+    if (depthFormat == GL_DEPTH24_STENCIL8_OES) glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, *name_);
+    glBindRenderbuffer(GL_RENDERBUFFER, colour);
+  }
+  GLenum drawStatus = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+  glBindFramebuffer(GL_FRAMEBUFFER, fb);
+  GLenum layerStatus = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+  say(@"cocos \"%s\": renderbufferStorage:fromDrawable: %@, %dx%d format 0x%04x (error 0x%04x); the layer's framebuffer 0x%04x, the one drawn into 0x%04x (0x8cd5 is complete), error 0x%04x",
+      name, stored ? @"yes" : @"NO", w, h, format, storageError, layerStatus, drawStatus, glGetError());
+  // the texture: 2x2 white with its mipmaps, made on another thread by a second context of the sharegroup where asked
+  __block GLuint texture = 0;
+  void (^make)(void) = ^{
+    static const GLubyte white[16] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255};
+    glGenTextures(1, &texture); glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glGenerateMipmap(GL_TEXTURE_2D);
+  };
+  if (shared) {
+    EAGLContext *second = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2 sharegroup:context.sharegroup];
+    dispatch_sync(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+      if (second && [EAGLContext setCurrentContext:second]) { make(); glFlush(); [EAGLContext setCurrentContext:nil]; }
+    });
+    say(@"cocos \"%s\": texture %u made by a second context of the sharegroup on another thread (%@)", name, texture, second ? @"context made" : @"NO second context");
+    [EAGLContext setCurrentContext:context];
+  } else make();
+  // cocos2d's position-texture-colour program, its quad in buffers under a vertex array object
+  GLuint p = glCreateProgram();
+  glAttachShader(p, compile(GL_VERTEX_SHADER, "attribute vec4 a_position; attribute vec4 a_color; attribute vec2 a_texCoord; uniform mat4 u_MVPMatrix; "
+                            "varying lowp vec4 v_fragmentColor; varying mediump vec2 v_texCoord; "
+                            "void main() { gl_Position = u_MVPMatrix * a_position; v_fragmentColor = a_color; v_texCoord = a_texCoord; }"));
+  glAttachShader(p, compile(GL_FRAGMENT_SHADER, "precision lowp float; varying vec4 v_fragmentColor; varying vec2 v_texCoord; uniform sampler2D u_texture; "
+                            "void main() { gl_FragColor = v_fragmentColor * texture2D(u_texture, v_texCoord); }"));
+  glBindAttribLocation(p, 0, "a_position"); glBindAttribLocation(p, 1, "a_color"); glBindAttribLocation(p, 2, "a_texCoord");
+  glLinkProgram(p);
+  GLint linked = 0; glGetProgramiv(p, GL_LINK_STATUS, &linked);
+  static const CocosVertex quad[4] = {{-1, -1, 0, 255, 128, 0, 255, 0, 0}, {1, -1, 0, 255, 128, 0, 255, 1, 0},
+                                      {-1, 1, 0, 255, 128, 0, 255, 0, 1}, {1, 1, 0, 255, 128, 0, 255, 1, 1}};
+  static const GLushort indices[6] = {0, 1, 2, 3, 2, 1};
+  static const GLfloat half[16] = {0.5f, 0, 0, 0, 0, 0.5f, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};   // the quad over the middle half
+  GLuint vao = 0, vbo = 0, ibo = 0;
+  glGenVertexArraysOES(1, &vao); glBindVertexArrayOES(vao);
+  glGenBuffers(1, &vbo); glBindBuffer(GL_ARRAY_BUFFER, vbo); glBufferData(GL_ARRAY_BUFFER, sizeof quad, quad, GL_DYNAMIC_DRAW);
+  glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(CocosVertex), (const GLvoid *)offsetof(CocosVertex, x));
+  glEnableVertexAttribArray(1); glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(CocosVertex), (const GLvoid *)offsetof(CocosVertex, r));
+  glEnableVertexAttribArray(2); glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(CocosVertex), (const GLvoid *)offsetof(CocosVertex, u));
+  glGenBuffers(1, &ibo); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo); glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof indices, indices, GL_STATIC_DRAW);
+  glBindVertexArrayOES(0);
+  GLenum setupError = glGetError();
+  // the frame: clear everything, the quad (orange times white), the texture written green in place, the quad again (green)
+  glBindFramebuffer(GL_FRAMEBUFFER, samples ? msaaFb : fb);
+  glViewport(0, 0, w, h);
+  glClearColor(0.25f, 0.25f, 0.25f, 1); glClearDepthf(1); glClearStencil(0);
+  glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+  if (depthFormat) { glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL); }
+  glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+  glUseProgram(p);
+  glUniformMatrix4fv(glGetUniformLocation(p, "u_MVPMatrix"), 1, GL_FALSE, half);
+  glUniform1i(glGetUniformLocation(p, "u_texture"), 0);
+  glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, texture);
+  glBindVertexArrayOES(vao);
+  glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, 0);
+  GLenum firstDraw = glGetError();
+  static const GLubyte green[16] = {0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255};
+  glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, green);
+  glGenerateMipmap(GL_TEXTURE_2D);
+  glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, 0);
+  GLenum secondDraw = glGetError();
+  glBindVertexArrayOES(0);
+  if (samples) {
+    glBindFramebuffer(GL_READ_FRAMEBUFFER_APPLE, msaaFb); glBindFramebuffer(GL_DRAW_FRAMEBUFFER_APPLE, fb);
+    glResolveMultisampleFramebufferAPPLE();
+    glBindFramebuffer(GL_FRAMEBUFFER, fb);
+  }
+  GLenum resolved = glGetError();
+  GLubyte corner[4] = {0}, middle[4] = {0};
+  glReadPixels(4, 4, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, corner);
+  glReadPixels(w / 2, h / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, middle);
+  // orange (255 128 0) times the texture: green in the middle (0 128 0) if the texture's second writing arrived, orange if not
+  BOOL grey = abs(corner[0] - 64) <= 10 && abs(corner[1] - 64) <= 10 && abs(corner[2] - 64) <= 10;
+  BOOL ok = grey && middle[0] <= 12 && abs(middle[1] - 128) <= 12 && middle[2] <= 12;
+  glBindRenderbuffer(GL_RENDERBUFFER, colour);
+  BOOL presented = [context presentRenderbuffer:GL_RENDERBUFFER];
+  say(@"cocos \"%s\": program %@, errors: setup 0x%04x, first draw 0x%04x, second draw 0x%04x, resolve 0x%04x; read back corner %d %d %d (want 64 64 64), middle %d %d %d (want 0 128 0): %@; presentRenderbuffer %@, error 0x%04x",
+      name, linked ? @"linked" : @"NOT linked", setupError, firstDraw, secondDraw, resolved, corner[0], corner[1], corner[2], middle[0], middle[1], middle[2],
+      ok ? @"RIGHT" : !grey ? @"WRONG (not even the clear)" : middle[0] > 200 ? @"WRONG (orange: the texture's second writing did not arrive)" : @"WRONG",
+      presented ? @"yes" : @"NO", glGetError());
+  [EAGLContext setCurrentContext:nil];
+}
+// OpenGL ES 1.1's own calls (the ES 2 headers leave them out): the fixed function, and the framebuffer calls under their OES names
+#define GLPROBE_VERTEX_ARRAY 0x8074
+extern void glEnableClientState(GLenum array);
+extern void glVertexPointer(GLint size, GLenum type, GLsizei stride, const GLvoid *pointer);
+extern void glColor4f(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha);
+extern void glGenFramebuffersOES(GLsizei n, GLuint *framebuffers);
+extern void glBindFramebufferOES(GLenum target, GLuint framebuffer);
+extern void glGenRenderbuffersOES(GLsizei n, GLuint *renderbuffers);
+extern void glBindRenderbufferOES(GLenum target, GLuint renderbuffer);
+extern void glFramebufferRenderbufferOES(GLenum target, GLenum attachment, GLenum renderbuffertarget, GLuint renderbuffer);
+extern GLenum glCheckFramebufferStatusOES(GLenum target);
+extern void glGetRenderbufferParameterivOES(GLenum target, GLenum pname, GLint *params);
+static void cocos_es1(UIView *parent, int index) {
+  if (!gCocosKept) gCocosKept = [NSMutableArray array];
+  CGFloat top = parent.bounds.size.height - 250 + (index / 3) * 110;
+  EAGLView *view = [[EAGLView alloc] initWithFrame:CGRectMake(10 + (index % 3) * 110, top, 100, 100)];
+  view.autoresizingMask = UIViewAutoresizingFlexibleTopMargin;
+  [parent addSubview:view];
+  CAEAGLLayer *layer = (CAEAGLLayer *)view.layer;
+  layer.opaque = YES; layer.contentsScale = 1;
+  layer.drawableProperties = @{kEAGLDrawablePropertyRetainedBacking: @NO, kEAGLDrawablePropertyColorFormat: kEAGLColorFormatRGB565};
+  EAGLContext *context = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES1];
+  if (!context || ![EAGLContext setCurrentContext:context]) { say(@"cocos \"ES 1\": no ES 1 context"); return; }
+  [gCocosKept addObject:view]; [gCocosKept addObject:context];
+  GLuint fb = 0, colour = 0;
+  glGenFramebuffersOES(1, &fb); glGenRenderbuffersOES(1, &colour);
+  glBindFramebufferOES(GL_FRAMEBUFFER, fb); glBindRenderbufferOES(GL_RENDERBUFFER, colour);
+  BOOL stored = [context renderbufferStorage:GL_RENDERBUFFER fromDrawable:layer];
+  glFramebufferRenderbufferOES(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, colour);
+  GLint w = 0, h = 0;
+  glGetRenderbufferParameterivOES(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &w);
+  glGetRenderbufferParameterivOES(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &h);
+  say(@"cocos \"ES 1, RGB565\": renderbufferStorage:fromDrawable: %@, %dx%d, framebuffer 0x%04x, error 0x%04x; now a fixed-function draw (if nothing follows, it died there)",
+      stored ? @"yes" : @"NO", w, h, glCheckFramebufferStatusOES(GL_FRAMEBUFFER), glGetError());
+  glViewport(0, 0, w, h);
+  glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+  static const GLfloat tri[] = {-0.8f, -0.8f, 0.8f, -0.8f, 0.0f, 0.8f};
+  glEnableClientState(GLPROBE_VERTEX_ARRAY);
+  glVertexPointer(2, GL_FLOAT, 0, tri);
+  glColor4f(0, 1, 1, 1);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  GLenum drawn = glGetError();
+  GLubyte corner[4] = {0}, middle[4] = {0};
+  glReadPixels(2, 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, corner);
+  glReadPixels(w / 2, h / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, middle);
+  BOOL presented = [context presentRenderbuffer:GL_RENDERBUFFER];
+  say(@"cocos \"ES 1, RGB565\": draw error 0x%04x; read back corner %d %d %d (want 0 0 0), middle %d %d %d (want 0 255 255): %@; presentRenderbuffer %@, error 0x%04x",
+      drawn, corner[0], corner[1], corner[2], middle[0], middle[1], middle[2],
+      corner[0] < 12 && corner[1] < 12 && corner[2] < 12 && middle[0] < 12 && middle[1] > 240 && middle[2] > 240 ? @"RIGHT" : @"WRONG",
+      presented ? @"yes" : @"NO", glGetError());
+  [EAGLContext setCurrentContext:nil];
+}
+static void probe_cocos(UIView *parent) {
+  say(@"== 10. a cocos2d game's setup (v13): six squares at the bottom, grey with green in the middle (the last: black with a cyan triangle)");
+  cocos_view(parent, 0, "RGBA8, no depth, texture from a second context", NO, NO, 0, 0, YES);
+  cocos_view(parent, 1, "RGBA8, DEPTH24_STENCIL8", NO, NO, GL_DEPTH24_STENCIL8_OES, 0, NO);
+  cocos_view(parent, 2, "RGB565, DEPTH_COMPONENT16", YES, NO, GL_DEPTH_COMPONENT16, 0, NO);
+  cocos_view(parent, 3, "RGBA8, retained backing, DEPTH24_STENCIL8", NO, YES, GL_DEPTH24_STENCIL8_OES, 0, NO);
+  cocos_view(parent, 4, "RGBA8, 4 samples, DEPTH24_STENCIL8", NO, NO, GL_DEPTH24_STENCIL8_OES, 4, NO);
+}
 static OnScreen *gOnScreen;
 static GLKProbe *gGLK;
 static CIProbe *gCI;
@@ -656,10 +853,14 @@ static CIProbe *gCI;
     [cv display];
     say(@"Core Image: display done (%d draw(s)); the third square: red on top, blue below", gCI.draws);
   } else say(@"Core Image: no ES 2 context or no image");
-  // what the plug-in wrote about this app's GL programs and viewports (NativeMetal 0015)
+  probe_cocos(self.view);
+  // what the plug-in wrote about this app's GL contexts, programs and viewports (NativeMetal 0015)
   NSString *notes = [NSString stringWithContentsOfFile:[NSTemporaryDirectory() stringByAppendingPathComponent:@"oneios-gl/programs.log"] encoding:NSUTF8StringEncoding error:nil];
-  if (notes.length > 6000) notes = [notes substringFromIndex:notes.length - 6000];   // the file grows with each launch
+  if (notes.length > 12000) notes = [notes substringFromIndex:notes.length - 12000];   // the file grows with each launch
   say(@"== the plug-in's oneios-gl/programs.log (its end)\n%@", notes.length ? notes : @"(none)");
+  // last, after the log above is in the report: ES 1's fixed function, which the plug-in's converter has never been given
+  cocos_es1(self.view, 5);
+  say(@"== done (v13)");
   UITextView *t = self.view.subviews.firstObject;
   if ([t isKindOfClass:[UITextView class]]) t.text = gReport;
 }

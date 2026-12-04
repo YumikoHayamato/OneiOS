@@ -228,16 +228,23 @@ def check_frontend(path):
     # the patch's lines inside the encoder's setters, where a pass is begun and where a pipeline is refused: each a block or a
     # pair of lines of its own, parsed here inside stand-in functions with the names those places have
     blocks = re.findall(r'^ \{// OneiOS \(OpenGL ES programs\).*?^ \}\n', source, re.M | re.S)
-    answers = re.findall(r'^- \(void\)set(?:ViewportTransformEnabled|AlphaTestReferenceValue|PrimitiveRestartEnabled):.*\n', source, re.M)
+    lines = re.findall(r'^ \{void glProgram\w+\([^;]*;glProgram\w+\([^;]*;\}.*\n', source, re.M)
+    answers = re.findall(r'^- \(\w+\)(?:set(?:ViewportTransformEnabled|AlphaTestReferenceValue|PrimitiveRestartEnabled|DepthCleared|StencilCleared)\b'
+                         r'|(?:reads|writes)(?:Depth|Stencil) ).*\n', source, re.M)
+    answers += re.findall(r'^- \(void\)setColorResolveTexture:.*?^\}\n', source, re.M | re.S)
+    blit = re.findall(r'^- \(void\)copyFromTexture:[^{]*options:\(MTLBlitOption\)options \{\n \(void\)options;\n.*?^\}\n', source, re.M | re.S)
     calls = re.findall(r'^  void glProgram(?:Pass|PipelineRefused)\(.*\n  glProgram.*\n', source, re.M)
-    if len(blocks) != 3 or len(answers) != 3 or len(calls) != 2:
-        sys.exit('glir-check: %s: %d blocks, %d answers, %d calls of NativeMetal 0015 outside its section (3, 3, 2 expected)'
-                 % (path, len(blocks), len(answers), len(calls)))
-    parts.append('@interface NBRenderEncoder : NSObject\n@end\n@implementation NBRenderEncoder\n%s'
-                 '- (void)hunks:(MTLViewport)v scissor:(MTLScissorRect)r winding:(MTLWinding)w {\n%s (void)v;(void)r;(void)w;\n}\n@end\n'
+    found = (len(blocks), len(lines), len(answers), len(blit), len(calls))
+    if found != (4, 4, 11, 1, 2):
+        sys.exit('glir-check: %s: NativeMetal 0015 outside its section: %r blocks, lines, answers, copies, calls found, (4, 4, 11, 1, 2) expected'
+                 % (path, found))
+    parts.append('@interface NBRenderEncoder : NSObject\n@end\n@implementation NBRenderEncoder\n%s%s'
+                 '- (void)hunks:(MTLViewport)v scissor:(MTLScissorRect)r winding:(MTLWinding)w step:(uint32_t)step surface:(IOSurfaceRef)surface\n'
+                 '   texture:(MTLTextureDescriptor *)d {\n%s (void)v;(void)r;(void)w;\n}\n@end\n'
                  'static void calls(id made,MTLRenderPassDescriptor *d,id t0,MTLRenderPipelineDescriptor *p,NSString *why) {\n%s}\n'
-                 % (''.join(answers), ''.join(blocks), ''.join(calls).replace('glProgramPipelineRefused(d,why)',
-                                                                               'glProgramPipelineRefused(p,why)')))
+                 'static void lines(NSInvocation *invocation,uint32_t format,bool made,id state,MTLDepthStencilDescriptor *d) {\n%s}\n'
+                 % (''.join(answers), ''.join(blit), ''.join(blocks),
+                    ''.join(calls).replace('glProgramPipelineRefused(d,why)', 'glProgramPipelineRefused(p,why)'), ''.join(lines)))
     with tempfile.TemporaryDirectory(prefix='glir-check-') as folder:
         unit = os.path.join(folder, 'hunk.mm')
         open(unit, 'w').write('#include "glir-frontend-stubs.h"\n%s\n@interface NBDeviceMethods : NSObject\n@end\n'

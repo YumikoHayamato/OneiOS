@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <dlfcn.h>
 #include <algorithm>
+#include <set>
 #include <fcntl.h>
 #include <unistd.h>
 typedef unsigned long NSUInteger; typedef long NSInteger; typedef signed char BOOL;
@@ -18,7 +19,7 @@ typedef unsigned long NSUInteger; typedef long NSInteger; typedef signed char BO
 #define nil nullptr
 #define MIN(a,b) ((a)<(b)?(a):(b))
 typedef struct objc_method *Method; typedef void (*IMP)(void);
-extern "C" { SEL sel_registerName(const char *); void objc_msgSend(void);
+extern "C" { SEL sel_registerName(const char *); void objc_msgSend(void); const char *object_getClassName(id); const char *sel_getName(SEL);
 Class objc_getClass(const char *); Method class_getInstanceMethod(Class,SEL); IMP method_getImplementation(Method);
  typedef long dispatch_once_t; void dispatch_once(dispatch_once_t *,void (^)(void));
  typedef unsigned int CC_LONG; unsigned char *CC_SHA256(const void *,CC_LONG,unsigned char *); }
@@ -42,7 +43,7 @@ typedef NSUInteger NSStringEncoding; enum {NSUTF8StringEncoding=4,NSISOLatin1Str
 - (NSData *)dataUsingEncoding:(NSStringEncoding)e; @property(readonly) const char *fileSystemRepresentation;
 @end
 @interface NSNumber : NSObject
-+ (NSNumber *)numberWithInt:(int)v; + (NSNumber *)numberWithUnsignedLongLong:(unsigned long long)v;
++ (NSNumber *)numberWithInt:(int)v; + (NSNumber *)numberWithUnsignedInt:(unsigned)v; @property(readonly) unsigned unsignedIntValue; + (NSNumber *)numberWithUnsignedLongLong:(unsigned long long)v;
 + (NSNumber *)numberWithUnsignedLong:(unsigned long)v;   // uint64_t on the checking machine (Linux); unsigned long long on the target
 @property(readonly) unsigned long long unsignedLongLongValue;
 @end
@@ -74,19 +75,42 @@ typedef enum : NSUInteger {MTLWindingClockwise=0,MTLWindingCounterClockwise=1} M
 typedef struct {double originX,originY,width,height,znear,zfar;} MTLViewport;
 typedef struct {NSUInteger x,y,width,height;} MTLScissorRect;
 @protocol MTLTexture
-@property(readonly) NSUInteger width,height;
+@property(readonly) NSUInteger width,height,pixelFormat,sampleCount;
+@end
+typedef struct {NSUInteger x,y,z;} MTLOrigin; typedef struct {NSUInteger width,height,depth;} MTLSize; typedef NSUInteger MTLBlitOption;
+@protocol MTLBlitCommandEncoder
+- (void)copyFromTexture:(id<MTLTexture>)s sourceSlice:(NSUInteger)ss sourceLevel:(NSUInteger)sl sourceOrigin:(MTLOrigin)so sourceSize:(MTLSize)z
+              toTexture:(id<MTLTexture>)d destinationSlice:(NSUInteger)ds destinationLevel:(NSUInteger)dl destinationOrigin:(MTLOrigin)dO;
+@end
+@interface NSInvocation : NSObject
+@property(readonly) id target; @property(readonly) SEL selector;
+@end
+@interface NSMutableSet : NSObject
+@property(readonly) id allObjects;
+@end
+typedef struct __IOSurface *IOSurfaceRef; extern "C" uint32_t IOSurfaceGetPixelFormat(IOSurfaceRef);
+@interface MTLTextureDescriptor : NSObject
+@property NSUInteger pixelFormat,width,height;
+@end
+enum {MTLStencilOperationKeep=0,MTLCompareFunctionAlways=7};
+@interface MTLStencilDescriptor : NSObject
+@property NSUInteger stencilCompareFunction,stencilFailureOperation,depthFailureOperation,depthStencilPassOperation; @property uint32_t writeMask;
+@end
+@interface MTLDepthStencilDescriptor : NSObject
+@property NSUInteger depthCompareFunction; @property BOOL depthWriteEnabled; @property(readonly) MTLStencilDescriptor *frontFaceStencil,*backFaceStencil;
 @end
 @protocol MTLRenderCommandEncoder
 - (void)setFrontFacingWinding:(MTLWinding)w;
 @end
 @interface MTLRenderPassColorAttachmentDescriptor : NSObject
-@property NSUInteger level;
+@property NSUInteger level,loadAction; @property(readonly) id<MTLTexture> texture;
 @end
 @interface MTLRenderPassColorAttachmentDescriptorArray : NSObject
 - (MTLRenderPassColorAttachmentDescriptor *)objectAtIndexedSubscript:(NSUInteger)i;
 @end
 @interface MTLRenderPassDescriptor : NSObject
 @property(readonly) MTLRenderPassColorAttachmentDescriptorArray *colorAttachments;
+@property(readonly) MTLRenderPassColorAttachmentDescriptor *depthAttachment,*stencilAttachment;
 @end
 @interface MTLRenderPipelineDescriptor : NSObject
 @property(readonly) id<MTLFunction> vertexFunction,fragmentFunction;
@@ -99,9 +123,20 @@ struct NmbLibrary; struct NmbFunction; struct NmbDevice;
 extern "C" { NmbLibrary *nmb_library_new(NmbDevice *,const void *,size_t,bool); const char *nmb_last_error(void); }
 static NmbDevice *gDevice;
 @interface NBObject : NSObject @end
+struct NmbTexture; struct NmbBuffer; struct NmbCommandBuffer;
+extern "C" { int nmb_command_buffer_uses_buffer(const NmbCommandBuffer *,const NmbBuffer *); int nmb_command_buffer_uses_texture(const NmbCommandBuffer *,const NmbTexture *); }
 @interface NBTexture : NBObject
-@property(nonatomic) void *surface;
+@property(nonatomic) void *surface; @property(nonatomic) NmbTexture *handle;
 @end
+@interface NBBuffer : NBObject
+@property(nonatomic) NmbBuffer *handle;
+@end
+@interface NBCommandBuffer : NBObject
+@property(nonatomic) NmbCommandBuffer *handle;
+@end
+static NSMutableSet *gInFlight;
+static std::mutex gRuntimeHandleLock;
+static void encodeDrain() {}
 @interface NBLibrary : NBObject
 @property(nonatomic) NmbLibrary *handle;
 @end
