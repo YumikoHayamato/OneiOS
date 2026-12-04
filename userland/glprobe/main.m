@@ -7,6 +7,8 @@
 //   3. Metal: the device, and the renderer's own shader library (default.metallib) through our Metal plug-in
 //   4. EAGLContext for ES 1, 2 and 3; with one, glGetString and a draw into a renderbuffer
 // What the frameworks print on stderr meanwhile is shown too.
+// v12 (2026-12-04, after run-gl1c: Delta's picture upside down): which way up each kind of target is (the layer's drawable,
+// a texture, by a varying and by gl_FragCoord), and Core Image drawn into a GLKView as Delta draws (section 9).
 // v11 (2026-12-04, with the plug-in's NativeMetal 0015): whether each GL IR came back as the plug-in's own function, the
 // module the system's converter makes of it (glprobe-ir-N.ll), and three more programs drawn and read back (section 8).
 #import <UIKit/UIKit.h>
@@ -150,7 +152,7 @@ static id log_glesir(id self, SEL cmd, const void *ir, id inputs, NSUInteger typ
   NSString *base = [NSString stringWithFormat:@"/private/var/mobile/Library/Logs/glprobe-ir-%d", n];
   // v11: the IR and a line are on disk BEFORE the device is asked: the plug-in converts the IR inside this call since
   // NativeMetal 0015 (the system's converter, never run there before), and a crash in it must leave both
-  if (n < 16) {
+  if (n < 40) {
     [data writeToFile:[base stringByAppendingString:@".bin"] atomically:YES];
     if (inputs) {
       NSMutableData *in = [NSMutableData data];
@@ -158,16 +160,16 @@ static id log_glesir(id self, SEL cmd, const void *ir, id inputs, NSUInteger typ
       [in writeToFile:[base stringByAppendingString:@".inputs"] atomically:YES];
     }
   }
-  if (n < 24)
+  if (n < 48)
     say(@"  GLESIR #%d: type %lu, IR %u bytes, head %@, inputs %zu bytes; asking the device", n, (unsigned long)type, len,
         head([data subdataWithRange:NSMakeRange(4, MIN((NSUInteger)len, (NSUInteger)24))]), inLen);
   id fn = gOrigGLESIR ? gOrigGLESIR(self, cmd, ir, inputs, type) : nil;
   // NBFunction is the plug-in's own (the program was converted and a pipeline can take it); _MTLFunctionInternal is
   // Apple's, which the plug-in's pipelines refuse
-  if (n < 24)
+  if (n < 48)
     say(@"  GLESIR #%d: returned %@%@", n, fn ? NSStringFromClass([fn class]) : @"nil",
         [fn isKindOfClass:NSClassFromString(@"NBFunction")] ? @" (the plug-in's: converted)" : fn ? @" (NOT the plug-in's)" : @"");
-  if (n < 16) {
+  if (n < 40) {
     [[NSString stringWithFormat:@"type %lu\nIR %u bytes\ninputs %zu bytes\nreturned %@\n", (unsigned long)type, len, inLen, fn]
         writeToFile:[base stringByAppendingString:@".txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
     // the probe's own call of the system's converter, after the device's answer: a crash here is the converter's with the
@@ -408,6 +410,7 @@ static void probe_pixel_formats(void) {
 // link, each one's GL error logged. The square should show magenta with a green triangle, top right.
 #import <QuartzCore/QuartzCore.h>
 #import <GLKit/GLKit.h>
+#import <CoreImage/CoreImage.h>
 @interface EAGLView : UIView
 @end
 @implementation EAGLView
@@ -478,6 +481,13 @@ static GLuint compile(GLenum kind, const char *src) {
     glReadPixels(w / 2, h / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, middle);
     say(@"frame 0: draw error 0x%04x; read back corner %d %d %d %d (want 255 0 255 255), middle %d %d %d %d (want 0 255 0 255)",
         drawn, corner[0], corner[1], corner[2], corner[3], middle[0], middle[1], middle[2], middle[3]);
+    // v12: which way up, in GL's own rows (row 0 at the bottom): the triangle's base is low, its apex high, so a point left
+    // of the middle is green a quarter of the way up and magenta three quarters up. ON SCREEN THE APEX MUST POINT UP.
+    GLubyte low[4] = {0}, high[4] = {0};
+    glReadPixels(w * 3 / 10, h / 4, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, low);
+    glReadPixels(w * 3 / 10, h * 3 / 4, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, high);
+    say(@"frame 0: which way up (the layer's drawable, read back): low %d %d %d (want green 0 255 0), high %d %d %d (want magenta 255 0 255): %@; on screen the triangle's apex must point UP",
+        low[0], low[1], low[2], high[0], high[1], high[2], low[1] > 200 && high[1] < 50 ? @"RIGHT" : @"WRONG (upside down in GL's rows)");
   }
   BOOL presented = [self.context presentRenderbuffer:GL_RENDERBUFFER];
   GLenum after = glGetError();
@@ -529,6 +539,9 @@ static void probe_programs(void) {
   static const struct { const char *name; int varying; const char *fs; GLubyte left[4], right[4]; } variants[] = {
     {"uniform colour and matrix", 0, "precision mediump float; uniform vec4 c; void main() { gl_FragColor = c; }", {0, 0, 255, 255}, {0, 0, 255, 255}},
     {"varying and texture", 1, "precision mediump float; varying vec2 uv; uniform sampler2D t; void main() { gl_FragColor = texture2D(t, uv); }", {255, 255, 0, 255}, {255, 255, 0, 255}},
+    // v12: which way up a texture target is: red grows with the row, by the varying and by gl_FragCoord
+    {"rows by a varying", 1, "precision mediump float; varying vec2 uv; void main() { gl_FragColor = vec4(uv.y, 0.0, 1.0, 1.0); }", {32, 0, 255, 255}, {223, 0, 255, 255}},
+    {"rows by gl_FragCoord", 1, "precision mediump float; void main() { gl_FragColor = vec4(gl_FragCoord.y / 64.0, 0.0, 1.0, 1.0); }", {32, 0, 255, 255}, {223, 0, 255, 255}},
     {"discard", 1, "precision mediump float; varying vec2 uv; void main() { if (uv.x < 0.5) discard; gl_FragColor = vec4(1.0); }", {255, 0, 255, 255}, {255, 255, 255, 255}},
   };
   static const GLfloat quad[] = {-1, -1, 1, -1, -1, 1, 1, 1};
@@ -552,9 +565,12 @@ static void probe_programs(void) {
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     GLenum drawn = glGetError();
     GLubyte left[4] = {0}, right[4] = {0};
-    glReadPixels(8, 32, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, left);
-    glReadPixels(56, 32, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, right);
-    BOOL ok = !memcmp(left, variants[i].left, 4) && !memcmp(right, variants[i].right, 4);
+    // the "rows" programs are read at a low and a high row of one column (their "left" is the low row, "right" the high)
+    BOOL rows = !strncmp(variants[i].name, "rows", 4);
+    glReadPixels(rows ? 32 : 8, rows ? 8 : 32, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, left);
+    glReadPixels(rows ? 32 : 56, rows ? 56 : 32, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, right);
+    BOOL ok = YES;
+    for (int c = 0; c < 4; c++) ok = ok && abs(left[c] - variants[i].left[c]) <= 6 && abs(right[c] - variants[i].right[c]) <= 6;
     say(@"program \"%s\": draw error 0x%04x; read back left %d %d %d %d (want %d %d %d %d), right %d %d %d %d (want %d %d %d %d): %@",
         variants[i].name, drawn, left[0], left[1], left[2], left[3], variants[i].left[0], variants[i].left[1], variants[i].left[2], variants[i].left[3],
         right[0], right[1], right[2], right[3], variants[i].right[0], variants[i].right[1], variants[i].right[2], variants[i].right[3],
@@ -564,8 +580,35 @@ static void probe_programs(void) {
   glDeleteFramebuffers(1, &fb); glDeleteTextures(1, &target); glDeleteTextures(1, &source);
   [EAGLContext setCurrentContext:nil];
 }
+// v12: Core Image into a GLKView, the way Delta draws its game picture (CIContext over the EAGLContext, drawImage:inRect:
+// fromRect: in the view's draw call), which came out upside down on the phone (run-gl1c). The image is red in its top half and
+// blue in its bottom half. Read back in GL's rows (row 0 at the bottom) the top is red; ON SCREEN THE RED HALF MUST BE ON TOP.
+// RIGHT here with blue on top on screen: the picture is turned over after GL (the layer's presentation). WRONG here: inside
+// Core Image's GL drawing (its programs are GL IRs too; its viewports are in oneios-gl/programs.log below).
+@interface CIProbe : NSObject <GLKViewDelegate>
+@property(nonatomic, strong) CIContext *ci;
+@property(nonatomic, strong) CIImage *image;
+@property(nonatomic) int draws;
+@end
+@implementation CIProbe
+- (void)glkView:(GLKView *)view drawInRect:(CGRect)rect {
+  glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+  GLint w = (GLint)view.drawableWidth, h = (GLint)view.drawableHeight;
+  [self.ci drawImage:self.image inRect:CGRectMake(0, 0, w, h) fromRect:self.image.extent];
+  if (self.draws++ == 0) {
+    glFinish();
+    GLubyte low[4] = {0}, high[4] = {0};
+    glReadPixels(w / 2, h / 4, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, low);
+    glReadPixels(w / 2, h * 3 / 4, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, high);
+    say(@"Core Image: drawn %dx%d, error 0x%04x; read back low %d %d %d (want blue 0 0 255), high %d %d %d (want red 255 0 0): %@; on screen the RED half must be on TOP",
+        w, h, glGetError(), low[0], low[1], low[2], high[0], high[1], high[2],
+        high[0] > 200 && low[2] > 200 ? @"RIGHT" : low[0] > 200 && high[2] > 200 ? @"WRONG (upside down in GL's rows)" : @"WRONG (not the image)");
+  }
+}
+@end
 static OnScreen *gOnScreen;
 static GLKProbe *gGLK;
+static CIProbe *gCI;
 
 @interface ProbeVC : UIViewController
 @end
@@ -594,6 +637,28 @@ static GLKProbe *gGLK;
   [v display];
   say(@"GLKView: display done (%d draw(s)); the square below the first should be sky blue", gGLK.draws);
   probe_programs();
+  say(@"== 9. Core Image into a GLKView (v12), as Delta draws");
+  UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(64, 64)];
+  UIImage *halves = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+    [UIColor.redColor setFill]; UIRectFill(CGRectMake(0, 0, 64, 32));      // UIKit's rows: the top half
+    [UIColor.blueColor setFill]; UIRectFill(CGRectMake(0, 32, 64, 32));
+  }];
+  EAGLContext *cc = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2];
+  if (cc && halves.CGImage) {
+    gCI = [CIProbe new];
+    gCI.ci = [CIContext contextWithEAGLContext:cc options:@{kCIContextWorkingColorSpace: [NSNull null]}];
+    gCI.image = [CIImage imageWithCGImage:halves.CGImage];
+    GLKView *cv = [[GLKView alloc] initWithFrame:CGRectMake(self.view.bounds.size.width - 170, 390, 150, 150) context:cc];
+    cv.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+    cv.delegate = gCI;
+    [self.view addSubview:cv];
+    [cv display];
+    say(@"Core Image: display done (%d draw(s)); the third square: red on top, blue below", gCI.draws);
+  } else say(@"Core Image: no ES 2 context or no image");
+  // what the plug-in wrote about this app's GL programs and viewports (NativeMetal 0015)
+  NSString *notes = [NSString stringWithContentsOfFile:[NSTemporaryDirectory() stringByAppendingPathComponent:@"oneios-gl/programs.log"] encoding:NSUTF8StringEncoding error:nil];
+  if (notes.length > 6000) notes = [notes substringFromIndex:notes.length - 6000];   // the file grows with each launch
+  say(@"== the plug-in's oneios-gl/programs.log (its end)\n%@", notes.length ? notes : @"(none)");
   UITextView *t = self.view.subviews.firstObject;
   if ([t isKindOfClass:[UITextView class]]) t.text = gReport;
 }
