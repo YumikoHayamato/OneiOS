@@ -19,7 +19,9 @@
 # OpenGL ES (AppleMetalGLRenderer's calls, userland/glprobe): the patch patches-555b13d/NativeMetal/0013 on 555b13d, staging
 # edits of the frontend in `stage` on 624bab3 (the same answers; the two frontends differ where they go).
 # OpenGL ES programs (GLSL: every draw with a shader), 555b13d only: patches-555b13d/NativeMetal/0015 (the system's own GL IR
-# converter makes each shader AIR for the bridge; tools/glir2ll.py reads the IR here, tests/glir-check.py checks the path).
+# converter makes each shader AIR for the bridge; tools/glir2ll.py reads the IR here, tests/glir-check.py checks the path),
+# and after it 0016 (fans and loops from kept index buffers), 0017 (the late multisample resolve), 0018 (GL's clip space for z).
+# A third-party app's 60 Hz cap (QuartzCore's, as CADisableMinimumFrameDurationOnPhone lifts it): patches-555b13d/NativeMetal/0019.
 #
 # What is built (docs/gpu.md section 7, docs/userland.md 7.1):
 #   libvulkan_freedreno.dylib   Mesa's Turnip (external/mesa-droidvm cecc0e9 + the base's patches/mesa, the list of
@@ -512,16 +514,25 @@ plugin() {
 
 # The keys under which CI (.github/workflows/metal-plugin.yml) keeps the two long builds, encrypted: Turnip's
 # libvulkan_freedreno.dylib and the bridge's libadreno_metal_bridge.a. Run after `stage`; prints turnip=KEY and bridge=KEY,
-# and each key's inputs to stderr (a changed input is a changed line there). A key is the hash of everything its build
-# reads: the staged source trees as built (git tree ids of Mesa's and metal2vulkan's working trees, patches applied), the
-# staged build scripts and data, the crates' Cargo.lock, the tool versions, and the toolchain both link with (Xcode's
-# clang, the SDK, the iOS 27 stubs, scripts/ios, the shim); and, said outright although the trees above already hold their
-# effect: the stack, ONEIOS_METAL_SKIP, and every patch folder each build takes (the base's and OneiOS's Mesa patches for
-# Turnip; the base's and OneiOS's metal2vulkan patches for the bridge). The bridge's key also holds the stack's whole
-# OneiOS patch folder (NativeMetal's included: those patches may edit drivers/AdrenoMetal/bridge) and this script, so a
-# changed build.sh or OneiOS patch always builds the bridge again (the price: the frontend's staging edits and patches
-# are in this file and that folder, so they rebuild it too; Turnip is rebuilt only by what it reads). The staged
-# frontend, the plug-in source, the .inc files and the plug-in script are in neither key.
+# and each key's inputs to stderr (a changed input is a changed line there). A key is the hash of what its build reads, and
+# only that (2026-12-04: before, the bridge's key held the whole OneiOS patch folder and this script, so a NativeMetal patch
+# of the frontend alone rebuilt the bridge, 23 to 25 minutes):
+#   both    the host (uname -sm: an Intel and an arm64 runner never share an entry), Xcode's clang and version, the SDK,
+#           the deployment target, scripts/ios and the shim (the compiler wrapper both compile with), the stack
+#   Turnip  the staged Mesa as built (the git tree of its working tree, patches applied), its scripts and data
+#           (build-turnip-darwin.py as staged, the patch identity check, the weak-binds tool, adreno-compiler-inputs.json,
+#           drivers/Adreno740), the base's and OneiOS's Mesa patches taken, meson, glslang, bison, flex, mako, and the
+#           iOS 27 stubs (the dylib is linked against them)
+#   bridge  the staged metal2vulkan as built (its working tree's git tree: the pin, the bridge's, the board's and OneiOS's
+#           metal2vulkan patches applied), the staged bridge script and its inputs JSON, drivers/AdrenoMetal/bridge as staged
+#           (the frontend's Rust half: NativeMetal patches that edit it, today 0004, 0006 and 0010, change it, and only
+#           they), the scanout kernel's AIR text, the base's and OneiOS's metal2vulkan patches, Cargo.toml and Cargo.lock,
+#           rustc, cargo, llvm-as and ar, and this script's own part of the build: the bridge step and the environment it
+#           gives cargo and cc-rs (CC/CXX/AR of arm64e-apple-ios, the linker, SDKROOT). Not the stubs: the bridge is a static
+#           library, nothing is linked
+# Neither key holds the staged frontend, the plug-in source, the .inc files, the plug-in script, ONEIOS_METAL_SKIP as a word
+# (its effect is in the trees and patch lists above) or the rest of this script: a change there rebuilds the plug-in step
+# alone (about a minute after the caches).
 keys() {
   local sha=(sha256sum) idx=$W/.key-index tool turnip bridge
   command -v sha256sum >/dev/null 2>&1 || sha=(shasum -a 256)
@@ -537,11 +548,11 @@ keys() {
     echo "sdk $IOS_SDK_VERSION target $IOS_TARGET"
     if [ "$IOS_HOST" = Darwin ]; then echo "xcode $(ver xcodebuild -version)"; fi
     echo "scripts/ios+shim $(files "$ROOT" scripts/ios userland/metal/shim)"
-    if [ -d "$IOS_TBD" ]; then echo "stubs $(files "$IOS_TBD" .)"; else echo "stubs none"; fi
-    echo "stack $STACK skip ${ONEIOS_METAL_SKIP:-}"
+    echo "stack $STACK"
   } > "$tool"
   {
     cat "$tool"
+    if [ -d "$IOS_TBD" ]; then echo "stubs $(files "$IOS_TBD" .)"; else echo "stubs none"; fi
     echo "mesa HEAD $(git -C "$R/.cache/mesa-work" rev-parse HEAD) tree $(worktree "$R/.cache/mesa-work")"
     echo "scripts+abi $(files "$R" scripts/build-turnip-darwin.py scripts/mesa_patch_identity.py scripts/macho-weak-self-binds.py scripts/data/adreno-compiler-inputs.json drivers/Adreno740)"
     echo "mesa patches (the base's, OneiOS's taken) $(files "$R" patches/mesa patches/oneios/mesa)"
@@ -551,6 +562,7 @@ keys() {
     echo "bison $(PATH=$p ver bison --version)"
     echo "flex $(ver flex --version)"
     echo "mako $(ver python3 -c 'import mako; print(mako.__version__)')"
+    echo "build.sh turnip step $(declare -f turnip | "${sha[@]}" | cut -c1-64)"
   } > "$turnip"
   # The bridge script applies the recorded patches and writes the manifest; the lock file is made now, so the build uses
   # the very crates the key names.
@@ -560,7 +572,8 @@ keys() {
     cat "$tool"
     echo "metal2vulkan HEAD $(git -C "$R/.cache/gpu-reference/metal2vulkan" rev-parse HEAD) tree $(worktree "$R/.cache/gpu-reference/metal2vulkan")"
     echo "scripts+bridge $(files "$R" scripts/build-adreno-metal-bridge.py scripts/data/gpu-metal-vulkan-inputs.json drivers/AdrenoMetal/bridge drivers/AdrenoMetal/shaders/scanout_convert.ll patches/metal2vulkan patches/oneios/metal2vulkan)"
-    echo "userland/metal/$PATCH_DIR+build.sh $(files "$HERE" "$PATCH_DIR" build.sh)"
+    # this script's part of the bridge's build: the step itself and the environment cargo and cc-rs get from it
+    echo "build.sh bridge step $( { declare -f bridge; env | grep -E '^(CC|CXX|AR)_arm64e_apple_ios=|^CARGO_TARGET_ARM64E_APPLE_IOS_LINKER=|^SDKROOT=' | LC_ALL=C sort; } | "${sha[@]}" | cut -c1-64)"
     echo "Cargo.toml+lock $(files "$R/build/adreno-metal-bridge" Cargo.toml Cargo.lock)"
     echo "rustc $(ver rustc +1.98.0 -vV)"
     echo "cargo $(ver cargo +1.98.0 -V)"

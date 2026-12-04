@@ -12,6 +12,13 @@
 name: metal plug-in and helpers (macOS)
 # workflow_dispatch needs the file on the default branch; a push to ci/metal-plugin runs it from any branch:
 #   git push -f origin HEAD:ci/metal-plugin
+# When GitHub has no macOS arm64 runner free ("job was not acquired by Runner of type hosted", "capacity constraints"; the
+# project is public, so macOS minutes are not the limit, free runners are), the same build runs on an Intel Mac:
+#   push to ci/appinst-intel (runs-on macos-15-intel, Xcode 26: the link is against the guest's iOS 27 stubs), or
+#   gh workflow run metal-plugin.yml --ref BRANCH -f runner=macos-15-intel
+# Dispatch on the branch whose pushes filled the caches: GitHub restores a cache only on the branch that saved it and on
+# the default branch, so a dispatch on another ref builds Turnip and the bridge again. The cache keys hold the runner's
+# architecture: an Intel and an arm64 run never take each other's entries.
 # The plug-in carries OneiOS's patches (userland/metal/patches*, docs/gpu.md 7.1 and 7.2); the step "Metal plug-in, staged
 # sources and cache keys" prints the ones taken and the step "Metal plug-in" the build record. A push builds them all;
 # "[metal-skip: NAME ...]" in the pushed commit's message, or the dispatch input skip, leaves some out (ONEIOS_METAL_SKIP of
@@ -38,7 +45,7 @@ on:
         description: 'Xcode on the runner (the Mac build host of 2026-11-12 used 27.2)'
         default: '27.2'
       runner:
-        description: 'runs-on: xcode-27 (larger runner) or a standard image such as macos-26'
+        description: 'runs-on: xcode-27 (larger runner), a standard image such as macos-26, or macos-15-intel when no arm64 Mac is free'
         default: 'xcode-27'
       skip:
         description: 'OneiOS patches to leave out (ONEIOS_METAL_SKIP: names of userland/metal/patches*, blank-separated)'
@@ -178,15 +185,19 @@ jobs:
       - name: GL Probe, why OpenGL ES gets no context (userland/glprobe)
         run: |
           userland/glprobe/build.sh
-      # The plug-in's two long builds are cached as products, keyed by everything each reads (userland/metal/build.sh keys,
-      # after stage): Turnip's libvulkan_freedreno.dylib (Mesa, meson+ninja) and the Rust bridge's libadreno_metal_bridge.a
-      # (fat LTO). Both are compiled against Apple's SDK and stubs, so they are cached only encrypted with METAL_ARTIFACT_KEY,
-      # as the stubs are, and removed at the end. A hit skips that build; a miss (or an entry that does not decrypt) is the
-      # normal build, saved right after it succeeds. The keys hold the stack, the patches left out and every patch folder;
-      # the bridge's also holds userland/metal/build.sh and the stack's whole OneiOS patch folder, so a change to either
-      # builds the bridge again (build.sh keys says which input changed: its "metal: key input" lines). Turnip's entry
-      # carries its pipeline cache id (oneios-tu-build-id.txt) beside the library: the plug-in's priming key is made from it
-      # (NativeMetal 0012), and build.sh plugin refuses a Turnip without it.
+      # The plug-in's two long builds are cached as products, keyed by what each reads and only that (userland/metal/build.sh
+      # keys, after stage; its comment lists each key's inputs): Turnip's libvulkan_freedreno.dylib (Mesa, meson+ninja) keyed
+      # by the staged Mesa, its scripts, its patches, its tools and the stubs it links against; the Rust bridge's
+      # libadreno_metal_bridge.a (fat LTO) by the staged metal2vulkan, drivers/AdrenoMetal/bridge as the NativeMetal patches
+      # leave it, its scripts and patches, the Rust toolchain and build.sh's bridge step. A NativeMetal patch of the frontend
+      # alone, a switch, an .inc file or the rest of build.sh change neither: such a run takes both from the cache and builds
+      # the plug-in step only (about 10 minutes in all on the Intel runner, against 35 to 40 with the bridge built). Both are
+      # compiled against Apple's SDK, so they are cached only encrypted with METAL_ARTIFACT_KEY, as the stubs are, and removed
+      # at the end. A hit skips that build; a miss (or an entry that does not decrypt) is the normal build, saved right after
+      # it succeeds. The key names carry the runner's OS and architecture (the hashes hold uname -sm too). build.sh keys says
+      # which input changed: its "metal: key input" lines. Turnip's entry carries its pipeline cache id
+      # (oneios-tu-build-id.txt) beside the library: the plug-in's priming key is made from it (NativeMetal 0012), and
+      # build.sh plugin refuses a Turnip without it.
       - name: Metal plug-in, staged sources and cache keys
         id: mkeys
         if: env.PLUGIN == 'true'
@@ -204,7 +215,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: metalcache/turnip.tar.zst.enc
-          key: metal-turnip-v2-${{ steps.mkeys.outputs.turnip }}
+          key: metal-turnip-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.mkeys.outputs.turnip }}
       - name: The cached Turnip, decrypted
         id: turnipdec
         if: env.PLUGIN == 'true' && steps.turnipcache.outputs.cache-hit == 'true'
@@ -227,7 +238,7 @@ jobs:
           KEY: ${{ secrets.METAL_ARTIFACT_KEY }}
         run: |
           export PATH="$(brew --prefix bison)/bin:$PATH:$(brew --prefix llvm)/bin"
-          echo "metal cache: Turnip built (key metal-turnip-v2-${{ steps.mkeys.outputs.turnip }})"
+          echo "metal cache: Turnip built (key metal-turnip-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.mkeys.outputs.turnip }})"
           userland/metal/build.sh turnip
           mkdir -p metalcache
           tar -C out/metal/root -cf - build/mesa-tu-ios27/src/freedreno/vulkan/libvulkan_freedreno.dylib build/mesa-tu-ios27/builtin-build-profile.json \
@@ -240,14 +251,14 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: metalcache/turnip.tar.zst.enc
-          key: metal-turnip-v2-${{ steps.mkeys.outputs.turnip }}
+          key: metal-turnip-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.mkeys.outputs.turnip }}
       - name: The Rust bridge, encrypted, from the cache
         id: bridgecache
         if: env.PLUGIN == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: metalcache/bridge.tar.zst.enc
-          key: metal-bridge-v1-${{ steps.mkeys.outputs.bridge }}
+          key: metal-bridge-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.mkeys.outputs.bridge }}
       - name: The cached bridge, decrypted
         id: bridgedec
         if: env.PLUGIN == 'true' && steps.bridgecache.outputs.cache-hit == 'true'
@@ -269,7 +280,7 @@ jobs:
           KEY: ${{ secrets.METAL_ARTIFACT_KEY }}
         run: |
           export PATH="$(brew --prefix bison)/bin:$PATH:$(brew --prefix llvm)/bin"
-          echo "metal cache: the bridge built (key metal-bridge-v1-${{ steps.mkeys.outputs.bridge }})"
+          echo "metal cache: the bridge built (key metal-bridge-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.mkeys.outputs.bridge }})"
           userland/metal/build.sh bridge
           mkdir -p metalcache
           tar -C out/metal/root -cf - build/adreno-metal-bridge/ios27/libadreno_metal_bridge.a \
@@ -281,7 +292,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: metalcache/bridge.tar.zst.enc
-          key: metal-bridge-v1-${{ steps.mkeys.outputs.bridge }}
+          key: metal-bridge-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.mkeys.outputs.bridge }}
       - name: Metal plug-in (the frontend, the plug-in, the link, the bundle)
         if: env.PLUGIN == 'true'
         run: |

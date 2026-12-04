@@ -1,0 +1,234 @@
+OneiOS, stack 555b13d (NativeMetal 935c468), patches-555b13d/NativeMetal/0018: OpenGL's clip space for depth in an OpenGL ES app's
+programs, so a 3D GL game keeps the near half of its depth range.
+Upstream: none (OneiOS).
+What: AppleMetalGLRenderer marks its passes OpenGL mode (-[MTLRenderPassDescriptor setOpenGLModeEnabled:]), in which Apple's
+GPUs keep a vertex's z between -w and w as GL clips it, and gives a viewport that maps that range: GLDContextRec::
+updateRenderViewport (24A446) sets znear = (n + f) / 2, zfar = f for glDepthRangef(n, f) (read in its code: the state keeps
+the depth range as centre and half range; the Metal viewport is centre, centre + half), so Metal's z_window = z_ndc (zfar -
+znear) + znear is GL's n + (z_ndc + 1)(f - n) / 2. Vulkan, like Metal outside OpenGL mode, clips z below 0: the near half of
+a 3D GL app's depth range was clipped away and the rest depth-tested in the upper half of the buffer.
+Now (both on one switch, consistent within a process):
+- every converted GL vertex function (NativeMetal 0015: GLSL programs and ES 1's vertex state) writes z' = (z + w) / 2,
+  which is between 0 and w exactly where GL keeps z between -w and w. The edit is made on the module the system's
+  converter answers, before it is written as bitcode, through the C API of the converter's own LLVM (GPUCompiler's
+  libLLVM, found through libGLVMPlugin's handle as 0015's calls are; every function used is exported there, checked in the
+  24A446 cache): the entry of !air.vertex, the output whose metadata node names air.position, and before each return of that
+  function the position's z replaced. A module whose position is not one float4 of the returned value is left as it is
+  and said in the log;
+- a GL pass's viewport gets znear' = 2 znear - zfar (= n), so z'_ndc (f - n) + n is GL's window depth again, and a z of 0
+  keeps the depth (n + f) / 2 it had. The renderer's own 0..1 viewport of its clear quad (GLDContextRec::clearBuffers: the
+  quad's z is the clear depth and its shaders are the renderer's own Metal ones, not converted, in Metal's clip space) is
+  left as it is: no GL viewport is 0..1 (that needs n + f = 0 and f = 1).
+What stays: 2D games (z = 0) draw and depth-test as before; gl_FragCoord.z is GL's window depth; polygon offset is in the
+same units. NOT done (not cheap, said for the record): ES 1's alpha test (setAlphaTestEnabled:/Function: on the pipeline
+descriptor and the reference on the encoder: needs a discard in the fragment state and the reference in a buffer), the
+point sprites' coordinate flip (setPointCoordYFlipEnabled: is a pass property: gl_PointCoord would need a per-pass value in
+the fragment function), clip distances (GLSL ES 3.0 has none; APPLE_clip_distance is advertised, never seen used).
+Transform feedback that captures gl_Position would capture z' (the renderer's feedback path was not read).
+Why: glir-report-2026-12-04 round 2, "found and NOT fixed": the near half of the depth range of every 3D GL app clipped.
+Tested on the PC, with LLVM 22's C API (the same calls): the edit, compiled from this file, run on every vertex module of
+GL Probe's run-gl5 dumps (ten GLSL programs, cocos2d's position-texture-colour with its matrix among them, and ES 1's vertex
+state): each edited and verified, every fragment module left alone; the edited cocos2d and triangle programs, paired with
+their fragment programs, compile with the stack's translator (metal2vulkan 555b13d + the bridge's and board's patches, CLI
+built here) to SPIR-V its spirv-val passes, the vertex SPIR-V holding the (z + w) * 0.5. The Objective-C++ parsed by clang
+against stand-in headers. Not compiled with the SDK before this CI, not run on a phone.
+Applies only after: 0015-opengl-es-programs.patch
+Switch: oneios-gl-clip=0 (ONEIOS_GL_CLIP=0): neither the functions nor the viewports are changed, as before. Removable: yes
+(ONEIOS_METAL_SKIP=gl-clip-space-depth).
+Risk: GL processes only (Metal clients make no GL functions and no GL passes). A GL app's converted functions differ from the
+last build's, so its pipelines are translated once more (its own cache; the system's are untouched).
+
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index 4aba17f..866ee5a 100755
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -3661,6 +3661,7 @@ static uint64_t encodeCommandOf(id object) {
+   if(const uint64_t facts=glProgramPassFacts(self)) {
+    glProgramViewport(facts,v.originY,v.height);
+    if(facts>>32&1){v.originY=(double)(uint32_t)facts-v.originY;v.height=-v.height;}
++   void glProgramClipViewport(double *,double);glProgramClipViewport(&v.znear,v.zfar);   // NativeMetal 0018
+   }
+  }
+  const std::array<double,6> values={v.originX,v.originY,v.width,v.height,v.znear,v.zfar};
+@@ -5826,6 +5827,173 @@ static void *glProgramRespelledModule(const NBGLConverter &c,void *context,void
+  c.moduleDispose(module);
+  return read;
+ }
++void glProgramNote(NSString *);
++// OneiOS (NativeMetal 0018): OpenGL's clip space for depth. The renderer marks its passes OpenGL mode (setOpenGLModeEnabled:):
++// on Apple's GPUs a vertex's z is then kept between -w and w, as GL clips it, and the viewport the renderer gives maps that
++// range: GLDContextRec::updateRenderViewport (24A446) sets znear = (n + f) / 2 and zfar = f for glDepthRangef(n, f), so that
++// Metal's z_window = z_ndc * (zfar - znear) + znear is GL's n + (z_ndc + 1) (f - n) / 2. Vulkan clips z below 0, as Metal
++// does outside OpenGL mode: everything a 3D GL app drew in the near half of its depth range (z_ndc < 0) was clipped away,
++// and what stayed was depth-tested in the upper half of the range only (2D games, z = 0, were not affected).
++// Here a converted GL vertex function writes z' = (z + w) / 2 (between 0 and w exactly where GL keeps z between -w and w),
++// and a GL pass's viewport is given znear' = 2 znear - zfar (= n): z'_ndc * (f - n) + n is GL's own window depth, the clip
++// is GL's, and a z of 0 keeps the depth it had (n + f) / 2. The renderer's own viewport for its clear quad, znear 0 and
++// zfar 1 (GLDContextRec::clearBuffers: its quad's z is the clear depth, drawn with its own Metal shaders, which are not
++// converted and keep Metal's clip space), is left as it is: no GL viewport is 0..1 (that would be n + f = 0, f = 1).
++// The edit is made on the module the system's converter answers, through the C API of the LLVM it comes from, before the
++// module is written as bitcode: the vertex entry of !air.vertex, the output whose node names air.position, and before each
++// return of that function the position's z replaced by (z + w) * 0.5. A module whose position is not one float4 of the
++// returned value (or several entries) is left as it is and said in the log.
++// ONEIOS_GL_CLIP=0 (the boot argument oneios-gl-clip=0): neither the functions nor the viewports are changed, as before.
++static bool glProgramClipOn() {
++ static const bool on=[]{const char *v=getenv("ONEIOS_GL_CLIP");return !(v && !strcmp(v,"0"));}();
++ return on;
++}
++// The LLVM C API calls the edit makes (of the converter's own LLVM, found through its handle as glConverter's are).
++struct NBGLClipAPI {
++ unsigned (*namedCount)(void *,const char *)=nullptr;          // LLVMGetNamedMetadataNumOperands
++ void (*namedOperands)(void *,const char *,void **)=nullptr;   // LLVMGetNamedMetadataOperands
++ void *(*isNode)(void *)=nullptr;                              // LLVMIsAMDNode
++ unsigned (*nodeCount)(void *)=nullptr;                        // LLVMGetMDNodeNumOperands
++ void (*nodeOperands)(void *,void **)=nullptr;                 // LLVMGetMDNodeOperands
++ const char *(*string)(void *,unsigned *)=nullptr;             // LLVMGetMDString
++ void *(*firstBlock)(void *)=nullptr;                          // LLVMGetFirstBasicBlock
++ void *(*nextBlock)(void *)=nullptr;                           // LLVMGetNextBasicBlock
++ void *(*terminator)(void *)=nullptr;                          // LLVMGetBasicBlockTerminator
++ int (*opcode)(void *)=nullptr;                                // LLVMGetInstructionOpcode
++ int (*operandCount)(void *)=nullptr;                          // LLVMGetNumOperands
++ void *(*operand)(void *,unsigned)=nullptr;                    // LLVMGetOperand
++ void (*setOperand)(void *,unsigned,void *)=nullptr;           // LLVMSetOperand
++ void *(*typeOf)(void *)=nullptr;                              // LLVMTypeOf
++ int (*kind)(void *)=nullptr;                                  // LLVMGetTypeKind
++ unsigned (*structCount)(void *)=nullptr;                      // LLVMCountStructElementTypes
++ void *(*structType)(void *,unsigned)=nullptr;                 // LLVMStructGetTypeAtIndex
++ unsigned (*vectorSize)(void *)=nullptr;                       // LLVMGetVectorSize
++ void *(*elementType)(void *)=nullptr;                         // LLVMGetElementType
++ void *(*moduleContext)(void *)=nullptr;                       // LLVMGetModuleContext
++ void *(*builder)(void *)=nullptr;                             // LLVMCreateBuilderInContext
++ void (*positionBefore)(void *,void *)=nullptr;                // LLVMPositionBuilderBefore
++ void (*disposeBuilder)(void *)=nullptr;                       // LLVMDisposeBuilder
++ void *(*extractValue)(void *,void *,unsigned,const char *)=nullptr;          // LLVMBuildExtractValue
++ void *(*insertValue)(void *,void *,void *,unsigned,const char *)=nullptr;    // LLVMBuildInsertValue
++ void *(*extractElement)(void *,void *,void *,const char *)=nullptr;          // LLVMBuildExtractElement
++ void *(*insertElement)(void *,void *,void *,void *,const char *)=nullptr;    // LLVMBuildInsertElement
++ void *(*fadd)(void *,void *,void *,const char *)=nullptr;                    // LLVMBuildFAdd
++ void *(*fmul)(void *,void *,void *,const char *)=nullptr;                    // LLVMBuildFMul
++ void *(*constInt)(void *,unsigned long long,int)=nullptr;                    // LLVMConstInt
++ void *(*constReal)(void *,double)=nullptr;                                   // LLVMConstReal
++ void *(*int32Type)(void *)=nullptr;                                          // LLVMInt32TypeInContext
++ void *(*floatType)(void *)=nullptr;                                          // LLVMFloatTypeInContext
++ char missing[64]={};
++};
++// LLVM-C's values (stable in the C API): the opcode of ret, and the type kinds float, struct and fixed vector.
++enum {kNBLLVMRet=1,kNBLLVMFloatKind=2,kNBLLVMStructKind=10,kNBLLVMVectorKind=13};
++static void glProgramClipLoad(NBGLClipAPI &api,void *(*find)(const char *)) {
++ struct {const char *name;void **slot;} wanted[]={
++  {"LLVMGetNamedMetadataNumOperands",(void **)&api.namedCount},{"LLVMGetNamedMetadataOperands",(void **)&api.namedOperands},
++  {"LLVMIsAMDNode",(void **)&api.isNode},{"LLVMGetMDNodeNumOperands",(void **)&api.nodeCount},
++  {"LLVMGetMDNodeOperands",(void **)&api.nodeOperands},{"LLVMGetMDString",(void **)&api.string},
++  {"LLVMGetFirstBasicBlock",(void **)&api.firstBlock},{"LLVMGetNextBasicBlock",(void **)&api.nextBlock},
++  {"LLVMGetBasicBlockTerminator",(void **)&api.terminator},{"LLVMGetInstructionOpcode",(void **)&api.opcode},
++  {"LLVMGetNumOperands",(void **)&api.operandCount},{"LLVMGetOperand",(void **)&api.operand},{"LLVMSetOperand",(void **)&api.setOperand},
++  {"LLVMTypeOf",(void **)&api.typeOf},{"LLVMGetTypeKind",(void **)&api.kind},{"LLVMCountStructElementTypes",(void **)&api.structCount},
++  {"LLVMStructGetTypeAtIndex",(void **)&api.structType},{"LLVMGetVectorSize",(void **)&api.vectorSize},
++  {"LLVMGetElementType",(void **)&api.elementType},{"LLVMGetModuleContext",(void **)&api.moduleContext},
++  {"LLVMCreateBuilderInContext",(void **)&api.builder},{"LLVMPositionBuilderBefore",(void **)&api.positionBefore},
++  {"LLVMDisposeBuilder",(void **)&api.disposeBuilder},{"LLVMBuildExtractValue",(void **)&api.extractValue},
++  {"LLVMBuildInsertValue",(void **)&api.insertValue},{"LLVMBuildExtractElement",(void **)&api.extractElement},
++  {"LLVMBuildInsertElement",(void **)&api.insertElement},{"LLVMBuildFAdd",(void **)&api.fadd},{"LLVMBuildFMul",(void **)&api.fmul},
++  {"LLVMConstInt",(void **)&api.constInt},{"LLVMConstReal",(void **)&api.constReal},{"LLVMInt32TypeInContext",(void **)&api.int32Type},
++  {"LLVMFloatTypeInContext",(void **)&api.floatType}};
++ for(const auto &w:wanted)if(!(*w.slot=find(w.name))){strlcpy(api.missing,w.name,sizeof api.missing);return;}
++}
++// The operands of a metadata node (empty where `node` is none).
++static std::vector<void *> glProgramClipOperands(const NBGLClipAPI &api,void *node) {
++ std::vector<void *> out;
++ if(!node || !api.isNode(node))return out;
++ out.resize(api.nodeCount(node));
++ if(!out.empty())api.nodeOperands(node,out.data());
++ return out;
++}
++// The edit (see above) on `module`: the number of returns changed, 0 for a module that is not a vertex function's, -1 with
++// `why` for a vertex module left as it is.
++static int glProgramClipEdit(const NBGLClipAPI &api,void *module,const char **why) {
++ if(api.namedCount(module,"air.vertex")==0)return 0;
++ if(api.namedCount(module,"air.vertex")!=1){*why="several vertex entries";return -1;}
++ void *entry=nullptr;
++ api.namedOperands(module,"air.vertex",&entry);
++ const std::vector<void *> parts=glProgramClipOperands(api,entry);
++ if(parts.size()<2 || !parts[0]){*why="no entry function in !air.vertex";return -1;}
++ const std::vector<void *> outputs=glProgramClipOperands(api,parts[1]);
++ int position=-1;
++ for(size_t i=0;i<outputs.size() && position<0;i++) {
++  const std::vector<void *> words=glProgramClipOperands(api,outputs[i]);
++  unsigned length=0;
++  const char *word=words.empty() || !words[0]?nullptr:api.string(words[0],&length);
++  if(word && length==12 && !memcmp(word,"air.position",12))position=(int)i;
++ }
++ if(position<0){*why="no air.position output";return -1;}
++ void *function=parts[0],*context=api.moduleContext(module);
++ auto isFloat4=[&](void *type){
++  return type && api.kind(type)==kNBLLVMVectorKind && api.vectorSize(type)==4 && api.kind(api.elementType(type))==kNBLLVMFloatKind;
++ };
++ // the returns first, checked all before any is changed
++ std::vector<void *> returns;
++ for(void *block=api.firstBlock(function);block;block=api.nextBlock(block)) {
++  void *last=api.terminator(block);
++  if(!last || api.opcode(last)!=kNBLLVMRet)continue;
++  if(api.operandCount(last)!=1){*why="a return without a value";return -1;}
++  void *type=api.typeOf(api.operand(last,0));
++  const bool whole=api.kind(type)==kNBLLVMStructKind;
++  if(whole?((unsigned)position>=api.structCount(type) || !isFloat4(api.structType(type,(unsigned)position))):(position!=0 || !isFloat4(type))) {
++   *why="the position is not a float4 of the returned value";return -1;
++  }
++  returns.push_back(last);
++ }
++ if(returns.empty()){*why="no return";return -1;}
++ void *builder=api.builder(context);
++ if(!builder){*why="no IR builder";return -1;}
++ void *two=api.constInt(api.int32Type(context),2,0),*three=api.constInt(api.int32Type(context),3,0);
++ void *half=api.constReal(api.floatType(context),0.5);
++ for(void *last:returns) {
++  api.positionBefore(builder,last);
++  void *value=api.operand(last,0);
++  const bool whole=api.kind(api.typeOf(value))==kNBLLVMStructKind;
++  void *p=whole?api.extractValue(builder,value,(unsigned)position,"oneios.gl.position"):value;
++  void *z=api.extractElement(builder,p,two,"oneios.gl.z"),*w=api.extractElement(builder,p,three,"oneios.gl.w");
++  void *depth=api.fmul(builder,api.fadd(builder,z,w,"oneios.gl.zw"),half,"oneios.gl.depth");
++  void *q=api.insertElement(builder,p,depth,two,"oneios.gl.clipped");
++  api.setOperand(last,0,whole?api.insertValue(builder,value,q,(unsigned)position,"oneios.gl.out"):q);
++ }
++ api.disposeBuilder(builder);
++ return (int)returns.size();
++}
++// The edit on a converted module, where it applies (glProgramAIR, on the converter's thread, the module not written yet).
++static void glProgramClipModule(void *module) {
++ if(!glProgramClipOn() || !module)return;
++ static NBGLClipAPI api;
++ static dispatch_once_t once;
++ dispatch_once(&once,^{
++  void *plugin=dlopen("/System/Library/Frameworks/OpenGLES.framework/libGLVMPlugin.dylib",RTLD_NOW|RTLD_LOCAL|RTLD_NOLOAD);
++  if(!plugin){strlcpy(api.missing,"libGLVMPlugin.dylib",sizeof api.missing);return;}
++  static void *handle;handle=plugin;
++  glProgramClipLoad(api,[](const char *name){return dlsym(handle,name);});
++ });
++ static std::atomic<int> told{0};
++ if(api.missing[0]) {
++  if(told.fetch_add(1)<1)glProgramNote([NSString stringWithFormat:@"GL clip space: not changed, %s not found",api.missing]);
++  return;
++ }
++ const char *why=nullptr;
++ const int edited=glProgramClipEdit(api,module,&why);
++ if(edited<0 && told.fetch_add(1)<8)glProgramNote([NSString stringWithFormat:@"GL clip space: a vertex program left as it is: %s",why]);
++ else if(edited>0 && told.fetch_add(1)<2)glProgramNote(@"GL clip space: a vertex program's z made (z + w) / 2, its passes' viewports from n to f");
++}
++// A GL pass's viewport depth range, for the converted functions' z (ONEIOS_GL_CLIP): znear' = 2 znear - zfar, except the
++// renderer's own 0..1 of its clear quad.
++void glProgramClipViewport(double *znear,double zfar) {
++ if(!glProgramClipOn() || (*znear==0.0 && zfar==1.0))return;
++ *znear=2.0**znear-zfar;
++}
+ // The AIR bitcode of a GL IR (`bytes` begin with the tag), with `text` the module as LLVM text and with `plain` the module as
+ // LLVM's own bitcode writer writes it (nil where the AIR writer was not found: the answer is then that); nil with `failure`.
+ // `respellModule`: the module is respelled as text (glProgramRespelledModule) before it is written.
+@@ -5845,6 +6013,7 @@ static NSData *glProgramAIR(const void *bytes,size_t length,bool respellModule,N
+    if(!context){why=@"no LLVM context";return;}
+    void *module=c.generate(context,bytes,length);
+    if(module && respellModule)module=glProgramRespelledModule(c,context,module);
++   glProgramClipModule(module);   // NativeMetal 0018: GL's clip space for z
+    if(!module) {
+     why=@"the converter made no module";
+    } else {

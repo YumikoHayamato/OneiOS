@@ -1,0 +1,280 @@
+OneiOS, stack 555b13d (NativeMetal 935c468), patches-555b13d/NativeMetal/0017: an OpenGL ES app's multisampled framebuffer is
+resolved into the target the renderer names at the pass's end.
+Upstream: none (OneiOS).
+What: AppleMetalGLRenderer begins a pass with the store action unknown and names a multisampled framebuffer's resolve target
+only at the pass's end, with the private -[MTLRenderCommandEncoder setColorResolveTexture:slice:depthPlane:level:[yInvert:]
+atIndex:] (glResolveMultisampleFramebufferAPPLE; a 4x framebuffer shown through a CAEAGLLayer). NativeMetal 0015 answered the
+call and only logged it ("NOT DONE here"): such an app's picture never reached its drawable. Now every GL pass keeps its
+colour attachments (with level and slice) on its encoder, a resolve named at its end is kept with them, and once the pass
+has ended (the render encoder's endEncoding) each is done on the same command buffer:
+- a copy (the blit encoder's copyFromTexture, the region both have) when the attachment has one sample and its rows need no
+  mirroring: by default this plug-in makes every texture with one sample (NATIVE_METAL_SINGLE_SAMPLE; oneios-msaa=1 keeps
+  the counts), so resolving such an attachment is copying its pixels;
+- a draw otherwise: one triangle over the whole target with a pipeline of the patch's own Metal source (compiled once per
+  process by the system's front end, as any app's newLibraryWithSource:, then answered from the reply cache), reading the
+  attachment pixel by pixel, rows from the bottom where the target asks yInvert and the pass was not mirrored (or the other
+  way round: a mirrored pass stored its rows from the top already), and the mean of the samples of a truly multisampled
+  attachment (oneios-msaa=1).
+The draw's pass is an ordinary one (no OpenGL mode, nothing of 0015 applies to it): its target is owned by the command buffer
+and, over an IOSurface (a CAEAGLLayer's drawable), counted among the surfaces it writes, as every attachment is; the copy goes
+through the blit encoder, which does the same for its destination. The log (programs.log) says for the first six resolves
+"done, a copy ..." or "done, a draw from the pass's N-sample attachment, rows mirrored", or why not.
+Not done (said in the log): a draw from an array slice other than 0, a target format the pipeline cannot be made for (an
+integer format: the source's fragment functions return floats), depth and stencil resolves (the renderer names none this way).
+What it does NOT give by default: antialiased edges. With one sample per texture (the default) the resolve shows what was
+drawn, aliased as it was drawn; real multisampling is oneios-msaa=1 (every process: memory and GPU time), not proven on the
+phone.
+Why: GL Probe v13-v15 section 10, square 5 (RGBA8 4x multisampled + DEPTH24_STENCIL8 resolved into a 100x100 drawable):
+"read back corner 0 0 0 (want 64 64 64) ... WRONG (not even the clear)" and "a pass's multisample resolve into a 100x100
+texture (inverted) is asked at its end: NOT DONE here" (run-gl5, glprobe.txt). Games that ask a multisampled EAGL drawable
+(GLKView drawableMultisample, cocos2d's multiSampling) showed nothing for the same reason.
+Tested: parsed by clang against stand-in headers with the rest of the patch set; the Metal source was not compiled here (no
+Metal compiler on the PC: it is the first thing the log line says if it fails). Not compiled with the SDK before this CI, not
+run on a phone.
+Applies only after: 0015-opengl-es-programs.patch
+Switch: oneios-gl-resolve=0 (ONEIOS_GL_RESOLVE=0): not done, as before. Removable: yes
+(ONEIOS_METAL_SKIP=gl-late-multisample-resolve).
+Risk: GL processes only (the colour attachments are kept for passes 0015 marks as the renderer's; the end's check is one atomic
+read in any other process). A failure is a resolve not done, as before, with its reason in the log.
+
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index 9566f13..4aba17f 100755
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -3586,6 +3586,8 @@ static uint64_t encodeCommandOf(id object) {
+   _targetW=0;
+  }
+  [super endEncoding];
++ void glProgramAfterPass(id);   // OneiOS (NativeMetal 0017): a GL pass's late multisample resolves, once it has ended
++ glProgramAfterPass(self);
+ }
+ - (void)setRenderPipelineState:(id<MTLRenderPipelineState>)state {
+  if(![(id)state isKindOfClass:[NBRenderPipeline class]]){[self.commandBuffer refuse:@"foreign render pipeline"];return;}
+@@ -3640,15 +3642,16 @@ static uint64_t encodeCommandOf(id object) {
+ // no call for it): only an app that draws the index 0xFFFF / 0xFFFFFFFF as a vertex differs.
+ - (void)setViewportTransformEnabled:(BOOL)enabled {(void)enabled;}
+ // ... and at a pass's beginning and end: setDepthCleared and setStencilCleared change nothing that is drawn; a multisampled
+-// framebuffer's resolve target named at the pass's end is not resolved into (glProgramLateResolve says so in the log).
++// framebuffer's resolve target named at the pass's end is resolved into once the pass has ended (NativeMetal 0017,
++// glProgramLateResolve: a copy, or a draw that mirrors it).
+ - (void)setDepthCleared {}
+ - (void)setStencilCleared {}
+ - (void)setColorResolveTexture:(id<MTLTexture>)texture slice:(NSUInteger)slice depthPlane:(NSUInteger)plane level:(NSUInteger)level atIndex:(NSUInteger)index {
+- (void)slice;(void)plane;(void)level;(void)index;void glProgramLateResolve(id,bool);glProgramLateResolve(texture,false);
++ void glProgramLateResolve(id,id,NSUInteger,NSUInteger,NSUInteger,NSUInteger,bool);glProgramLateResolve(self,texture,slice,plane,level,index,false);
+ }
+ - (void)setColorResolveTexture:(id<MTLTexture>)texture slice:(NSUInteger)slice depthPlane:(NSUInteger)plane level:(NSUInteger)level yInvert:(BOOL)invert
+                        atIndex:(NSUInteger)index {
+- (void)slice;(void)plane;(void)level;(void)index;void glProgramLateResolve(id,bool);glProgramLateResolve(texture,invert);
++ void glProgramLateResolve(id,id,NSUInteger,NSUInteger,NSUInteger,NSUInteger,bool);glProgramLateResolve(self,texture,slice,plane,level,index,invert);
+ }
+ - (void)setAlphaTestReferenceValue:(float)value {(void)value;}
+ - (void)setPrimitiveRestartEnabled:(BOOL)enabled {(void)enabled;}
+@@ -6219,15 +6222,6 @@ void glProgramDepthStencilMade(id state,MTLDepthStencilDescriptor *d) {
+ unsigned glProgramDepthStencilUse(id state) {
+  return glProgramAnswers()?[(NSNumber *)objc_getAssociatedObject(state,&kGLDepthStencilUse) unsignedIntValue]:0;
+ }
+-// A multisampled GL framebuffer's resolve target, which the renderer names at the pass's end (the private
+-// setColorResolveTexture:... of the encoder): the bridge has no call for a resolve named that late, so it is not done, and
+-// what such an app draws does not reach its drawable. Said in the log.
+-void glProgramLateResolve(id texture,bool inverted) {
+- static std::atomic<int> told{0};
+- if(told.fetch_add(1)<4)
+-  glProgramNote([NSString stringWithFormat:@"a pass's multisample resolve into a %lux%lu texture%s is asked at its end: NOT DONE here",
+-                 (unsigned long)[(id<MTLTexture>)texture width],(unsigned long)[(id<MTLTexture>)texture height],inverted?" (inverted)":""]);
+-}
+ // How many GL programs this process has had made here: what tells a GL app from every other client of the plug-in.
+ static std::atomic<uint32_t> gGLPrograms{0};
+ static const char kGLProgramKept=0;   // its address: the key a function keeps its program under
+@@ -6292,6 +6286,8 @@ void glProgramPass(id encoder,MTLRenderPassDescriptor *d,id target) {
+  objc_setAssociatedObject(encoder,&kGLPassKept,@(height|(uint64_t)mirrored<<32|(uint64_t)surface<<33),OBJC_ASSOCIATION_RETAIN);
+  // Metal's default winding, the other way: an app that culls sets its own after this
+  if(mirrored)[(id<MTLRenderCommandEncoder>)encoder setFrontFacingWinding:MTLWindingClockwise];
++ void glProgramKeepTargets(id,MTLRenderPassDescriptor *);   // NativeMetal 0017: the colour attachments, for a late resolve
++ glProgramKeepTargets(encoder,d);
+  // one line for each kind of pass (the target's kind, what yInvert says, what is done), and the process's first eight passes
+  static std::atomic<uint32_t> kinds{0};
+  static std::atomic<int> first{0};
+@@ -6309,6 +6305,182 @@ uint64_t glProgramPassFacts(id encoder) {
+  if(!gGLPasses.load(std::memory_order_relaxed))return 0;
+  return [(NSNumber *)objc_getAssociatedObject(encoder,&kGLPassKept) unsignedLongLongValue];
+ }
++// A multisampled GL framebuffer's resolve target, which the renderer names at the pass's end with the private
++// setColorResolveTexture:slice:depthPlane:level:[yInvert:]atIndex: of the encoder (glResolveMultisampleFramebufferAPPLE,
++// and a multisampled framebuffer presented through a CAEAGLLayer): the pass began with the store action unknown (stored
++// here, NativeMetal 0013) and no resolve texture, so the bridge was never told of one.
++// OneiOS (NativeMetal 0017): the resolve is done once the pass has ended (glProgramAfterPass, called by the render encoder's
++// endEncoding), on the same command buffer, from the pass's colour attachment at that index:
++// - a copy (the blit encoder's copyFromTexture) where the attachment has one sample and nothing is mirrored: by default this
++//   plug-in makes every texture with one sample (NATIVE_METAL_SINGLE_SAMPLE, oneios-msaa=1 to keep the counts), so the
++//   "resolve" of a one-sample attachment is its pixels;
++// - a draw otherwise: a triangle over the whole target with a pipeline of this file's own (oneiOSResolveSource, compiled
++//   once a process by the system's front end, as newLibraryWithSource: compiles any app's source, then kept by its reply
++//   cache), which reads the attachment pixel by pixel, rows from the bottom where the resolve asks yInvert and the pass
++//   was not mirrored (or the other way round), and with several samples their mean (a real multisampled attachment, with
++//   oneios-msaa=1). The drawable of a CAEAGLLayer is such a target: GL Probe v13's square 5 resolves a 4-sample framebuffer
++//   into a 100x100 drawable with yInvert (run-gl5: "into a 100x100 texture (inverted) ... NOT DONE here").
++// The draw's pass is an ordinary one (no OpenGL mode), so its target is owned by the command buffer and, over an IOSurface,
++// counted among the surfaces it writes, as any pass's attachment is; the copy goes through the blit encoder, which does the
++// same. What is not done: a resolve from an array slice other than 0 by a draw, a format the pipeline cannot be made for
++// (an integer format), a depth or stencil resolve (the renderer names none so). Said in the log, the first six.
++// ONEIOS_GL_RESOLVE=0 (oneios-gl-resolve=0): not done, as before (the log says so).
++static bool glProgramResolveOn() {
++ static const bool on=[]{const char *v=getenv("ONEIOS_GL_RESOLVE");return !(v && !strcmp(v,"0"));}();
++ return on;
++}
++// What a GL pass keeps for a resolve named at its end: its colour attachments (NSNull where none) with their levels and
++// slices, and the resolves asked during the pass.
++@interface NBGLPassTargets : NSObject
++@property(nonatomic,strong) NSArray *textures,*levels,*slices;
++@property(nonatomic,strong) NSMutableArray *resolves;
++@end
++@implementation NBGLPassTargets
++@end
++@interface NBGLResolve : NSObject
++@property(nonatomic,strong) id<MTLTexture> source,destination;
++@property(nonatomic) NSUInteger sourceLevel,sourceSlice,level,slice,plane;
++@property(nonatomic) bool flip,inverted;
++@end
++@implementation NBGLResolve
++@end
++static const char kGLPassTargetsKey=0;
++static void glProgramSayResolve(id<MTLTexture> texture,bool inverted,NSString *what) {
++ static std::atomic<int> told{0};
++ if(told.fetch_add(1)<6)
++  glProgramNote([NSString stringWithFormat:@"a pass's multisample resolve into a %lux%lu texture%s, asked at its end: %@",
++                 (unsigned long)texture.width,(unsigned long)texture.height,inverted?" (inverted)":"",what]);
++}
++// A GL pass's colour attachments, kept on its encoder (glProgramPass).
++void glProgramKeepTargets(id encoder,MTLRenderPassDescriptor *d) {
++ if(!glProgramResolveOn())return;
++ NSMutableArray *textures=[NSMutableArray arrayWithCapacity:8],*levels=[NSMutableArray arrayWithCapacity:8],*slices=[NSMutableArray arrayWithCapacity:8];
++ for(NSUInteger i=0;i<8;i++) {
++  MTLRenderPassColorAttachmentDescriptor *a=d.colorAttachments[i];
++  [textures addObject:a.texture?:(id)[NSNull null]];[levels addObject:@(a.level)];[slices addObject:@(a.slice)];
++ }
++ NBGLPassTargets *kept=[NBGLPassTargets new];
++ kept.textures=textures;kept.levels=levels;kept.slices=slices;
++ objc_setAssociatedObject(encoder,&kGLPassTargetsKey,kept,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++}
++// The renderer names a resolve target at the pass's end: kept until the pass has ended.
++void glProgramLateResolve(id encoder,id texture,NSUInteger slice,NSUInteger plane,NSUInteger level,NSUInteger index,bool inverted) {
++ if(!texture)return;
++ if(!glProgramResolveOn()){glProgramSayResolve(texture,inverted,@"NOT DONE here (oneios-gl-resolve=0)");return;}
++ if(![texture isKindOfClass:[NBTexture class]]){glProgramSayResolve(texture,inverted,@"NOT DONE: not a texture of this plug-in");return;}
++ NBGLPassTargets *kept=objc_getAssociatedObject(encoder,&kGLPassTargetsKey);
++ id source=kept && index<kept.textures.count?kept.textures[index]:nil;
++ if(!source || source==(id)[NSNull null]){glProgramSayResolve(texture,inverted,@"NOT DONE: the pass has no colour attachment at that index");return;}
++ if(source==texture)return;   // resolved into itself: nothing to do
++ static const bool readInvert=[]{const char *v=getenv("ONEIOS_GL_YINVERT");return !(v && !strcmp(v,"0"));}();
++ NBGLResolve *resolve=[NBGLResolve new];
++ resolve.source=source;resolve.destination=texture;
++ resolve.sourceLevel=[kept.levels[index] unsignedIntegerValue];resolve.sourceSlice=[kept.slices[index] unsignedIntegerValue];
++ resolve.level=level;resolve.slice=slice;resolve.plane=plane;resolve.inverted=inverted;
++ // the attachment's rows as the pass drew them (bottom first unless the pass was mirrored); the target's as it asks
++ resolve.flip=(readInvert && inverted)!=((glProgramPassFacts(encoder)>>32&1)!=0);
++ if(!kept.resolves)kept.resolves=[NSMutableArray array];
++ [kept.resolves addObject:resolve];
++}
++// The pipeline of the resolving draw for a target format (several samples or one), made once and kept; nil where it cannot be.
++static const char *const oneiOSResolveSource=R"(#include <metal_stdlib>
++using namespace metal;
++struct OneiOSResolveOut { float4 position [[position]]; };
++vertex OneiOSResolveOut oneios_resolve_vertex(uint vid [[vertex_id]]) {
++    OneiOSResolveOut out;
++    const float2 xy = float2(float((vid << 1) & 2), float(vid & 2));
++    out.position = float4(xy * 2.0 - 1.0, 0.0, 1.0);
++    return out;
++}
++fragment float4 oneios_resolve_one(OneiOSResolveOut in [[stage_in]], texture2d<float, access::read> source [[texture(0)]],
++                                   constant uint4 &facts [[buffer(0)]]) {
++    const uint w = max(source.get_width(facts.z), 1u), h = max(source.get_height(facts.z), 1u);
++    uint2 at = min(uint2(in.position.xy), uint2(w - 1, h - 1));
++    if (facts.x != 0) at.y = h - 1 - at.y;
++    return source.read(at, facts.z);
++}
++fragment float4 oneios_resolve_many(OneiOSResolveOut in [[stage_in]], texture2d_ms<float, access::read> source [[texture(0)]],
++                                    constant uint4 &facts [[buffer(0)]]) {
++    const uint w = max(source.get_width(), 1u), h = max(source.get_height(), 1u), n = max(source.get_num_samples(), 1u);
++    uint2 at = min(uint2(in.position.xy), uint2(w - 1, h - 1));
++    if (facts.x != 0) at.y = h - 1 - at.y;
++    float4 sum = float4(0.0);
++    for (uint i = 0; i < n; i++) sum += source.read(at, i);
++    return sum / float(n);
++}
++)";
++static id<MTLRenderPipelineState> glProgramResolvePipeline(MTLPixelFormat format,bool many,NSString **why) {
++ static std::mutex lock;
++ static id<MTLLibrary> library;
++ static bool tried=false;
++ static NSString *libraryFailure;
++ static NSMutableDictionary<NSNumber *,id> *made;
++ std::lock_guard<std::mutex> guard(lock);
++ if(!tried) {
++  tried=true;
++  NSError *error=nil;
++  library=[(id<MTLDevice>)gDeviceObject newLibraryWithSource:@(oneiOSResolveSource) options:nil error:&error];
++  if(!library)libraryFailure=[NSString stringWithFormat:@"its shaders were not compiled: %@",error.localizedDescription?:@"?"];
++ }
++ if(!library){*why=libraryFailure;return nil;}
++ if(!made)made=[NSMutableDictionary dictionary];
++ NSNumber *key=@((uint64_t)format<<1|(many?1:0));
++ id kept=made[key];
++ if(kept)return kept==(id)[NSNull null]?nil:kept;
++ MTLRenderPipelineDescriptor *d=[MTLRenderPipelineDescriptor new];
++ d.vertexFunction=[library newFunctionWithName:@"oneios_resolve_vertex"];
++ d.fragmentFunction=[library newFunctionWithName:many?@"oneios_resolve_many":@"oneios_resolve_one"];
++ d.colorAttachments[0].pixelFormat=format;
++ NSError *error=nil;
++ id<MTLRenderPipelineState> pipeline=d.vertexFunction && d.fragmentFunction?[(id<MTLDevice>)gDeviceObject newRenderPipelineStateWithDescriptor:d error:&error]:nil;
++ made[key]=pipeline?:(id)[NSNull null];
++ if(!pipeline)*why=[NSString stringWithFormat:@"no pipeline for format %lu: %@",(unsigned long)format,error.localizedDescription?:@"no function"];
++ return pipeline;
++}
++static void glProgramResolveNow(NBCommandBuffer *commandBuffer,NBGLResolve *r) {
++ id<MTLTexture> source=r.source,destination=r.destination;
++ const NSUInteger sw=std::max<NSUInteger>(1,source.width>>r.sourceLevel),sh=std::max<NSUInteger>(1,source.height>>r.sourceLevel);
++ const NSUInteger dw=std::max<NSUInteger>(1,destination.width>>r.level),dh=std::max<NSUInteger>(1,destination.height>>r.level);
++ if(!r.flip && source.sampleCount<=1) {
++  id<MTLBlitCommandEncoder> blit=[(id<MTLCommandBuffer>)commandBuffer blitCommandEncoder];
++  if(!blit){glProgramSayResolve(destination,r.inverted,@"NOT DONE: no blit encoder");return;}
++  [blit copyFromTexture:source sourceSlice:r.sourceSlice sourceLevel:r.sourceLevel sourceOrigin:MTLOriginMake(0,0,0)
++             sourceSize:MTLSizeMake(std::min(sw,dw),std::min(sh,dh),1) toTexture:destination destinationSlice:r.slice
++       destinationLevel:r.level destinationOrigin:MTLOriginMake(0,0,r.plane)];
++  [blit endEncoding];
++  glProgramSayResolve(destination,r.inverted,@"done, a copy of the pass's attachment");
++  return;
++ }
++ if(r.sourceSlice){glProgramSayResolve(destination,r.inverted,@"NOT DONE: an attachment's array slice other than 0");return;}
++ NSString *why=nil;
++ id<MTLRenderPipelineState> pipeline=glProgramResolvePipeline(destination.pixelFormat,source.sampleCount>1,&why);
++ if(!pipeline){glProgramSayResolve(destination,r.inverted,[@"NOT DONE: " stringByAppendingString:why?:@"?"]);return;}
++ MTLRenderPassDescriptor *pass=[MTLRenderPassDescriptor renderPassDescriptor];
++ pass.colorAttachments[0].texture=destination;pass.colorAttachments[0].level=r.level;pass.colorAttachments[0].slice=r.slice;
++ pass.colorAttachments[0].depthPlane=r.plane;pass.colorAttachments[0].loadAction=MTLLoadActionDontCare;
++ pass.colorAttachments[0].storeAction=MTLStoreActionStore;
++ id<MTLRenderCommandEncoder> encoder=[(id<MTLCommandBuffer>)commandBuffer renderCommandEncoderWithDescriptor:pass];
++ if(!encoder){glProgramSayResolve(destination,r.inverted,@"NOT DONE: its pass was refused");return;}
++ const uint32_t facts[4]={r.flip?1u:0u,(uint32_t)sh,(uint32_t)r.sourceLevel,(uint32_t)sw};
++ [encoder setRenderPipelineState:pipeline];
++ [encoder setFragmentTexture:source atIndex:0];
++ [encoder setFragmentBytes:facts length:sizeof facts atIndex:0];
++ [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
++ [encoder endEncoding];
++ glProgramSayResolve(destination,r.inverted,[NSString stringWithFormat:@"done, a draw from the pass's %lu-sample attachment%s",
++                     (unsigned long)source.sampleCount,r.flip?", rows mirrored":""]);
++}
++// After a render encoder's end: the resolves its GL pass asked (one atomic read in a process without GL passes).
++void glProgramAfterPass(id encoder) {
++ if(!gGLPasses.load(std::memory_order_relaxed))return;
++ NBGLPassTargets *kept=objc_getAssociatedObject(encoder,&kGLPassTargetsKey);
++ if(!kept.resolves.count)return;
++ NSArray *resolves=kept.resolves;
++ kept.resolves=nil;
++ NBCommandBuffer *commandBuffer=((NBEncoder *)encoder).commandBuffer;
++ if(!commandBuffer)return;
++ for(NBGLResolve *resolve in resolves)glProgramResolveNow(commandBuffer,resolve);
++}
+ // The first viewports of a GL app's passes, with their target's kind: the sign of the height says which rows the renderer
+ // draws in (GL's, from the bottom: negative).
+ void glProgramViewport(uint64_t facts,double y,double height) {

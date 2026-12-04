@@ -1,0 +1,280 @@
+OneiOS, stack 555b13d (NativeMetal 935c468), patches-555b13d/NativeMetal/0016: an OpenGL ES app's triangle fans and line loops
+are drawn without a new index buffer at every draw.
+Upstream: none (OneiOS).
+What: NativeMetal 0015 (fifth round) draws AppleMetalGLRenderer's GL_TRIANGLE_FAN (primitive 6) and GL_LINE_LOOP (5) through
+indices it makes at the draw: a std::vector and a new shared MTLBuffer at every such draw, released when the command buffer
+completes. Now:
+- a fan of vertices in order (glDrawArrays, the path Geometry Dash takes every frame) draws from ONE index buffer of the
+  pattern (0, i, i + 1) for the largest fan seen so far (the triangles of a fan of n vertices are the first n - 2 of any
+  larger fan's), with the draw's first vertex as the base vertex: made once, never written again, replaced by a larger one
+  (at least twice as large, at most fans of 65536 vertices) when a larger fan comes; the old one stays alive in the command
+  buffers that drew with it (a draw owns its index buffer until its command buffer completes);
+- everything else (a loop, an indexed fan or loop, a fan above 65536 vertices) is written into a 256 KiB page the command
+  buffer being encoded holds: a page is written only by the encoder of the command buffer that holds it, each draw at
+  offsets no earlier draw used, and goes back to a list of at most eight spares in the command buffer's completed handler,
+  so its bytes are never rewritten while the GPU may read them (a draw larger than a page gets a page of its own size,
+  never kept as a spare);
+- a restart index inside an indexed fan or loop (0xFFFF for 16-bit indices, 0xFFFFFFFF for 32-bit: Metal's strips restart
+  there and GL ES 3's fixed-index restart is that value) ends the fan or loop and begins the next one, as GL draws them; the
+  fifth round put it into the triangles as a vertex index.
+The passes' milestone lines (100, 1000, 10000 passes begun) now say how many fans and loops each way drew, and the first
+line of each kind says which way it was drawn.
+Why: owner, run-gl6 (2026-12-04): Geometry Dash plays, with stutters now and then. Every fan cost a vector, a buffer made by
+the runtime (a pooled block's allocation, its tracking, its release at completion) and a copy, on the game's GL thread: the
+CPU cost is the gain. The session's logs do not show a blob per fan (blobs made +2..+60 a 10 s at 600 frames once playing,
+so the buffers came from pooled blocks): this removes the per-draw allocation, it does not claim to be every stutter's cause
+(first-use pipeline compiles are another).
+Tested: the index builder (glProgramPrimitiveIndices), taken out of the patched frontend and compiled alone with
+-fsanitize=address,undefined: fans and loops in order and indexed, 16 and 32 bit, restart indices, the room bound in the worst
+case of restarts; the patch's Objective-C++ parsed by clang against stand-in headers. Not compiled with the SDK before this
+CI, not run on a phone.
+Applies only after: 0015-opengl-es-programs.patch
+Switch: oneios-gl-fan-cache=0 (ONEIOS_GL_FAN_CACHE=0): a buffer made at every fan and loop draw, as the fifth round did
+(the restart index is honoured either way). Removable: yes (ONEIOS_METAL_SKIP=gl-fan-loop-indices-kept).
+Risk: a GL app's fans and loops only (no other client draws primitives 5 and 6). A spare page is reused only after the
+completed handler of the command buffer that held it ran.
+
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index e7e991e..9566f13 100755
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -5984,49 +5984,179 @@ uint64_t glProgramSwizzle(uint64_t format,uint64_t usage,uint64_t swizzle) {
+ // Two primitive types that are not Metal's public ones: AppleMetalGLRenderer draws GL_LINE_LOOP as 5 and GL_TRIANGLE_FAN as 6
+ // (its table sPrimType; Apple's drivers take them). The runtime refused the draw and with it the whole command buffer
+ // ("drawPrimitives: primitive 6 is not a Metal value": Geometry Dash stopped at its loading bar, Hill Climb Racing after
+-// its splash, run-gl5). They are drawn as what they are made of, through an index buffer made here: a fan of n vertices
+-// as the n - 2 triangles (0, i, i + 1), a loop as the line strip 0 .. n - 1, 0; for an indexed draw the same over the
+-// draw's own indices, read from its index buffer's bytes. Not kept: where a strip's restart index stood in a fan or a loop.
++// its splash, run-gl5). They are drawn as what they are made of, through indices made here: a fan of n vertices as the
++// n - 2 triangles (0, i, i + 1), a loop as the line strip 0 .. n - 1, 0; for an indexed draw the same over the draw's own
++// indices, read from its index buffer's bytes.
++// OneiOS (NativeMetal 0016): the indices are no longer a new buffer at every such draw (Geometry Dash draws fans every frame).
++// - A fan of vertices in order needs (0, i, i + 1) for i = 1 .. n - 2, and the triangles of a fan of n vertices are the first
++//   n - 2 of any larger fan's: one buffer of the pattern for the largest fan seen so far serves every such draw, with the
++//   draw's first vertex as its base vertex. It is made once, never written again, and replaced by a larger one (at least
++//   twice as large, up to fans of 65536 vertices) when a larger fan comes: the old one stays alive in the command buffers
++//   that drew with it (the draw owns its index buffer until the command buffer completes).
++// - Everything else (a loop, an indexed fan or loop, a fan larger than the pattern) is written into pages of 256 KiB that
++//   the command buffer being encoded holds; a page is written only by the encoder of the one command buffer that holds it,
++//   at offsets no draw has used yet, and goes back to a short list of spares when that command buffer completes (its
++//   completed handler), so a page's bytes stay as written while the GPU can read them. A draw larger than a page gets a page
++//   of its own size, not kept as a spare.
++// - A restart index in an indexed fan or loop (0xFFFF, 0xFFFFFFFF: Metal's strips restart there, and GL ES 3's fixed-index
++//   restart is that value) now begins a new fan or loop, as GL draws them; the first round dropped it into the triangles.
++// ONEIOS_GL_FAN_CACHE=0 (the boot argument oneios-gl-fan-cache=0): a new buffer at every draw, as the fifth round made them.
+ static const NSUInteger kGLPrimitiveLineLoop=5,kGLPrimitiveTriangleFan=6;
+-// The indices of the triangles of a fan (`fan`) or of a loop's closed strip over `count` vertices; `source` is the draw's
+-// own indices (`width` 2 or 4 bytes each) or null for the vertices in order.
+-static void glProgramPrimitiveIndices(bool fan,size_t count,const uint8_t *source,unsigned width,std::vector<uint32_t> &out) {
++static const uint32_t kGLRestart32=0xffffffffu;
++// The indices of the triangles of a fan (`fan`) or of a loop's closed strip over `count` vertices into `out` (room for
++// glProgramPrimitiveRoom of them); `source` is the draw's own indices (`width` 2 or 4 bytes each) or null for the vertices
++// in order. An index equal to the restart value of its width ends a fan or a loop and begins the next one; between two
++// loops the output has the 32-bit restart index (the line strip restarts there). The number of indices written.
++static size_t glProgramPrimitiveRoom(bool fan,size_t count) {return fan?(count>2?(count-2)*3:0):count+count/2+2;}
++static size_t glProgramPrimitiveIndices(bool fan,size_t count,const uint8_t *source,unsigned width,uint32_t *out) {
++ const uint32_t restart=width==2?0xffffu:kGLRestart32;
+  auto at=[&](size_t i)->uint32_t {
+   if(!source)return (uint32_t)i;
+   uint32_t value=0;memcpy(&value,source+i*width,width);return value;
+  };
+- out.clear();
+- if(fan) {
+-  if(count<3)return;
+-  out.reserve((count-2)*3);
+-  for(size_t i=1;i+1<count;i++){out.push_back(at(0));out.push_back(at(i));out.push_back(at(i+1));}
+- } else {
+-  if(count<2)return;
+-  out.reserve(count+1);
+-  for(size_t i=0;i<count;i++)out.push_back(at(i));
+-  out.push_back(at(0));
++ size_t written=0,begin=0;
++ while(begin<count) {
++  size_t end=begin;
++  if(source)while(end<count && at(end)!=restart)end++;
++  else end=count;
++  const size_t n=end-begin;
++  if(fan) {
++   for(size_t i=1;i+1<n;i++){out[written++]=at(begin);out[written++]=at(begin+i);out[written++]=at(begin+i+1);}
++  } else if(n>=2) {
++   if(written)out[written++]=kGLRestart32;
++   for(size_t i=0;i<n;i++)out[written++]=at(begin+i);
++   out[written++]=at(begin);
++  }
++  begin=end+1;   // past the restart index (or the end)
+  }
++ return written;
+ }
+-// Draws `indices` as triangles or as a line strip on `encoder`; false where no buffer could be made for them.
+-static bool glProgramDrawIndices(id encoder,bool fan,const std::vector<uint32_t> &indices,NSUInteger instances,NSInteger baseVertex,NSUInteger baseInstance) {
+- if(indices.empty())return true;   // fewer vertices than one primitive: nothing is drawn, as GL draws nothing
+- id<MTLBuffer> buffer=[(id<MTLDevice>)gDeviceObject newBufferWithBytes:indices.data() length:indices.size()*sizeof(uint32_t)
+-                                                               options:MTLResourceStorageModeShared];
+- if(!buffer)return false;
++static bool glProgramFanCacheOn() {
++ static const bool on=[]{const char *v=getenv("ONEIOS_GL_FAN_CACHE");return !(v && !strcmp(v,"0"));}();
++ return on;
++}
++// The shared fan pattern and the spare pages (one per process: gDeviceObject is the process's one device).
++static std::mutex gGLIndexLock;
++static id<MTLBuffer> gGLFanPattern;   // the triangles (0, i, i + 1) of a fan of gGLFanVertices vertices, 32-bit
++static uint32_t gGLFanVertices;
++static NSMutableArray<id<MTLBuffer>> *gGLIndexSpares;
++static std::atomic<uint64_t> gGLFanDraws,gGLPageDraws,gGLPagesMade;
++static const NSUInteger kGLIndexPage=256u<<10;
++static const uint32_t kGLFanPatternMost=1u<<16;
++// The pattern buffer for a fan of `count` vertices (nil past kGLFanPatternMost, or where no buffer could be made).
++static id<MTLBuffer> glProgramFanPattern(size_t count) {
++ if(count>kGLFanPatternMost)return nil;
++ std::lock_guard<std::mutex> guard(gGLIndexLock);
++ if(gGLFanPattern && count<=gGLFanVertices)return gGLFanPattern;
++ uint32_t vertices=std::max<uint32_t>(1024,gGLFanVertices*2);
++ while(vertices<count)vertices*=2;
++ vertices=std::min(vertices,kGLFanPatternMost);
++ const NSUInteger length=(NSUInteger)(vertices-2)*3*sizeof(uint32_t);
++ id<MTLBuffer> made=[(id<MTLDevice>)gDeviceObject newBufferWithLength:length options:MTLResourceStorageModeShared];
++ if(!made || !made.contents)return nil;
++ uint32_t *out=(uint32_t *)made.contents;
++ for(uint32_t i=1;i+1<vertices;i++){*out++=0;*out++=i;*out++=i+1;}
++ gGLFanPattern=made;gGLFanVertices=vertices;
++ static std::atomic<int> told{0};
++ if(told.fetch_add(1)<4)glProgramNote([NSString stringWithFormat:@"triangle fans of up to %u vertices drawn from one index buffer of %lu bytes, made once",
++                                       vertices,(unsigned long)length]);
++ return made;
++}
++// Where a command buffer writes its fans' and loops' indices: its current page and how much of it is used (kept on the
++// command buffer; written only by its encoder's thread).
++@interface NBGLIndexPages : NSObject
++@property(nonatomic,strong) id<MTLBuffer> page;
++@property(nonatomic) NSUInteger used;
++@end
++@implementation NBGLIndexPages
++@end
++static const char kGLIndexPagesKey=0;
++// Room for `bytes` of indices in the command buffer of `encoder`: the buffer and the offset to write at (16-byte aligned).
++static id<MTLBuffer> glProgramIndexRoom(id encoder,NSUInteger bytes,NSUInteger *offset) {
++ NBCommandBuffer *commandBuffer=((NBEncoder *)encoder).commandBuffer;
++ if(!commandBuffer)return nil;
++ NBGLIndexPages *pages=objc_getAssociatedObject(commandBuffer,&kGLIndexPagesKey);
++ if(!pages) {
++  pages=[NBGLIndexPages new];
++  objc_setAssociatedObject(commandBuffer,&kGLIndexPagesKey,pages,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++ }
++ const NSUInteger aligned=(pages.used+15)&~(NSUInteger)15;
++ if(pages.page && aligned+bytes<=pages.page.length){*offset=aligned;pages.used=aligned+bytes;return pages.page;}
++ // a new page: a spare one, or a new one (a draw larger than a page gets one of its own size, never kept as a spare)
++ id<MTLBuffer> page=nil;
++ if(bytes<=kGLIndexPage) {
++  std::lock_guard<std::mutex> guard(gGLIndexLock);
++  if(gGLIndexSpares.count){page=gGLIndexSpares.lastObject;[gGLIndexSpares removeLastObject];}
++ }
++ if(!page) {
++  page=[(id<MTLDevice>)gDeviceObject newBufferWithLength:std::max(kGLIndexPage,(bytes+4095)&~(NSUInteger)4095) options:MTLResourceStorageModeShared];
++  if(!page || !page.contents)return nil;
++  gGLPagesMade++;
++ }
++ if(page.length==kGLIndexPage) {
++  // back to the spares once the GPU is done with this command buffer (at most eight kept)
++  [(id<MTLCommandBuffer>)commandBuffer addCompletedHandler:^(id<MTLCommandBuffer>) {
++   std::lock_guard<std::mutex> guard(gGLIndexLock);
++   if(!gGLIndexSpares)gGLIndexSpares=[NSMutableArray array];
++   if(gGLIndexSpares.count<8)[gGLIndexSpares addObject:page];
++  }];
++ }
++ pages.page=page;pages.used=bytes;*offset=0;
++ return page;
++}
++// The fifth round's way, kept for oneios-gl-fan-cache=0: a buffer of these indices made for the draw.
++static id<MTLBuffer> glProgramIndexBufferOnce(const uint32_t *indices,size_t count) {
++ return [(id<MTLDevice>)gDeviceObject newBufferWithBytes:indices length:count*sizeof(uint32_t) options:MTLResourceStorageModeShared];
++}
++static void glProgramSayDraw(bool fan,size_t indices,const char *how) {
+  static std::atomic<int> told{0};
+- if(told.fetch_add(1)<2)glProgramNote([NSString stringWithFormat:@"a %s drawn as %lu indices of %s",fan?"triangle fan (primitive 6)":"line loop (primitive 5)",
+-                                       (unsigned long)indices.size(),fan?"triangles":"a line strip"]);
+- [(id<MTLRenderCommandEncoder>)encoder drawIndexedPrimitives:fan?MTLPrimitiveTypeTriangle:MTLPrimitiveTypeLineStrip indexCount:indices.size()
+-                                                   indexType:MTLIndexTypeUInt32 indexBuffer:buffer indexBufferOffset:0 instanceCount:instances
+-                                                  baseVertex:baseVertex baseInstance:baseInstance];
++ if(told.fetch_add(1)<2)glProgramNote([NSString stringWithFormat:@"a %s drawn as %lu indices of %s (%s)",fan?"triangle fan (primitive 6)":"line loop (primitive 5)",
++                                       (unsigned long)indices,fan?"triangles":"a line strip",how]);
++}
++// Draws `count` vertices (or the indices of `source`) as triangles or a line strip on `encoder`; false where no buffer could
++// be had for the indices (the draw is then refused as before).
++static bool glProgramDrawAs(id encoder,bool fan,size_t count,const uint8_t *source,unsigned width,NSUInteger instances,NSInteger baseVertex,
++                            NSUInteger baseInstance) {
++ const MTLPrimitiveType type=fan?MTLPrimitiveTypeTriangle:MTLPrimitiveTypeLineStrip;
++ if(glProgramFanCacheOn() && fan && !source) {
++  if(count<3)return true;   // fewer vertices than one triangle: nothing is drawn, as GL draws nothing
++  if(id<MTLBuffer> pattern=glProgramFanPattern(count)) {
++   gGLFanDraws++;
++   glProgramSayDraw(fan,(count-2)*3,"the shared fan pattern");
++   [(id<MTLRenderCommandEncoder>)encoder drawIndexedPrimitives:type indexCount:(count-2)*3 indexType:MTLIndexTypeUInt32 indexBuffer:pattern
++                                             indexBufferOffset:0 instanceCount:instances baseVertex:baseVertex baseInstance:baseInstance];
++   return true;
++  }
++ }
++ const size_t room=glProgramPrimitiveRoom(fan,count);
++ if(!room)return true;
++ if(glProgramFanCacheOn()) {
++  NSUInteger offset=0;
++  if(id<MTLBuffer> page=glProgramIndexRoom(encoder,room*sizeof(uint32_t),&offset)) {
++   const size_t written=glProgramPrimitiveIndices(fan,count,source,width,(uint32_t *)((uint8_t *)page.contents+offset));
++   if(!written)return true;
++   gGLPageDraws++;
++   glProgramSayDraw(fan,written,"written into the command buffer's index page");
++   [(id<MTLRenderCommandEncoder>)encoder drawIndexedPrimitives:type indexCount:written indexType:MTLIndexTypeUInt32 indexBuffer:page
++                                             indexBufferOffset:offset instanceCount:instances baseVertex:baseVertex baseInstance:baseInstance];
++   return true;
++  }
++  return false;
++ }
++ std::vector<uint32_t> indices(room);
++ const size_t written=glProgramPrimitiveIndices(fan,count,source,width,indices.data());
++ if(!written)return true;
++ id<MTLBuffer> buffer=glProgramIndexBufferOnce(indices.data(),written);
++ if(!buffer)return false;
++ glProgramSayDraw(fan,written,"a buffer made for the draw");
++ [(id<MTLRenderCommandEncoder>)encoder drawIndexedPrimitives:type indexCount:written indexType:MTLIndexTypeUInt32 indexBuffer:buffer
++                                           indexBufferOffset:0 instanceCount:instances baseVertex:baseVertex baseInstance:baseInstance];
+  return true;
+ }
+ bool glProgramDrawsPrimitive(id encoder,NSUInteger primitive,NSUInteger start,NSUInteger count,NSUInteger instances,NSUInteger baseInstance) {
+  if(primitive!=kGLPrimitiveLineLoop && primitive!=kGLPrimitiveTriangleFan)return false;
+  if(count>(1u<<24))return false;
+- std::vector<uint32_t> indices;
+- glProgramPrimitiveIndices(primitive==kGLPrimitiveTriangleFan,count,nullptr,0,indices);
+- return glProgramDrawIndices(encoder,primitive==kGLPrimitiveTriangleFan,indices,instances,(NSInteger)start,baseInstance);
++ return glProgramDrawAs(encoder,primitive==kGLPrimitiveTriangleFan,count,nullptr,0,instances,(NSInteger)start,baseInstance);
+ }
+ bool glProgramDrawsIndexedPrimitive(id encoder,NSUInteger primitive,NSUInteger count,NSUInteger indexType,id indexBuffer,NSUInteger offset,
+                                     NSUInteger instances,NSInteger baseVertex,NSUInteger baseInstance) {
+@@ -6035,9 +6165,14 @@ bool glProgramDrawsIndexedPrimitive(id encoder,NSUInteger primitive,NSUInteger c
+  const uint8_t *bytes=(const uint8_t *)[(id<MTLBuffer>)indexBuffer contents];
+  const NSUInteger length=[(id<MTLBuffer>)indexBuffer length];
+  if(!bytes || count>(1u<<24) || offset>length || count*width>length-offset)return false;   // indices that cannot be read here: refused as before
+- std::vector<uint32_t> indices;
+- glProgramPrimitiveIndices(primitive==kGLPrimitiveTriangleFan,count,bytes+offset,width,indices);
+- return glProgramDrawIndices(encoder,primitive==kGLPrimitiveTriangleFan,indices,instances,baseVertex,baseInstance);
++ return glProgramDrawAs(encoder,primitive==kGLPrimitiveTriangleFan,count,bytes+offset,width,instances,baseVertex,baseInstance);
++}
++// The fan and loop draws so far, for the passes' milestone lines (NativeMetal 0016): "" when there were none.
++NSString *glProgramIndexStats(void) {
++ const uint64_t fans=gGLFanDraws.load(),paged=gGLPageDraws.load();
++ if(!fans && !paged)return @"";
++ return [NSString stringWithFormat:@"; fans and loops drawn: %llu from the shared fan pattern, %llu from index pages (%llu pages made)",
++         (unsigned long long)fans,(unsigned long long)paged,(unsigned long long)gGLPagesMade.load()];
+ }
+ // A view asked as a multisampled type of a texture that was made with one sample (the base makes every texture so unless
+ // NATIVE_METAL_SINGLE_SAMPLE=0, textureDescriptor): the type the texture has. The renderer makes such views of a
+@@ -6150,7 +6285,10 @@ void glProgramPass(id encoder,MTLRenderPassDescriptor *d,id target) {
+  const uint64_t height=std::max<uint64_t>(1,(uint64_t)[(id<MTLTexture>)target height]>>attachment.level)&0xffffffffu;
+  // (the hundredth, thousandth and ten thousandth pass are said: a picture that stops while passes go on, or with them)
+  const uint32_t passes=gGLPasses.fetch_add(1)+1;
+- if(passes==100 || passes==1000 || passes==10000)glProgramNote([NSString stringWithFormat:@"%u passes begun",passes]);
++ if(passes==100 || passes==1000 || passes==10000) {
++  NSString *glProgramIndexStats(void);
++  glProgramNote([NSString stringWithFormat:@"%u passes begun%@",passes,glProgramIndexStats()]);
++ }
+  objc_setAssociatedObject(encoder,&kGLPassKept,@(height|(uint64_t)mirrored<<32|(uint64_t)surface<<33),OBJC_ASSOCIATION_RETAIN);
+  // Metal's default winding, the other way: an app that culls sets its own after this
+  if(mirrored)[(id<MTLRenderCommandEncoder>)encoder setFrontFacingWinding:MTLWindingClockwise];

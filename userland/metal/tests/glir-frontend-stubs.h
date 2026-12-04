@@ -1,4 +1,5 @@
-// Stand-in declarations for tests/glir-check.py --frontend: what NativeMetal 0015 (OpenGL ES programs) uses of Foundation, the
+// Stand-in declarations for tests/glir-check.py --frontend: what NativeMetal 0015 (OpenGL ES programs) and 0016-0018 (its fans and
+// loops, late multisample resolves, GL clip space) use of Foundation, the
 // Objective-C runtime, Metal and the frontend itself, enough for clang to parse the hunk off a Mac. Not the real headers: a
 // selector or a type that differs in the SDK is found only by the CI build.
 #include <atomic>
@@ -46,16 +47,18 @@ typedef NSUInteger NSStringEncoding; enum {NSUTF8StringEncoding=4,NSISOLatin1Str
 @interface NSNumber : NSObject
 + (NSNumber *)numberWithInt:(int)v; + (NSNumber *)numberWithUnsignedInt:(unsigned)v; @property(readonly) unsigned unsignedIntValue; + (NSNumber *)numberWithUnsignedLongLong:(unsigned long long)v;
 + (NSNumber *)numberWithUnsignedLong:(unsigned long)v;   // uint64_t on the checking machine (Linux); unsigned long long on the target
-@property(readonly) unsigned long long unsignedLongLongValue;
++ (NSNumber *)numberWithUnsignedInteger:(NSUInteger)v;
+@property(readonly) unsigned long long unsignedLongLongValue; @property(readonly) NSUInteger unsignedIntegerValue;
 @end
 @interface NSDictionary<K,V> : NSObject
 + (instancetype)dictionaryWithObjects:(const id [])o forKeys:(const id [])k count:(NSUInteger)c;
 - (V)objectForKeyedSubscript:(K)key;
 @end
 @interface NSMutableDictionary<K,V> : NSDictionary<K,V>
++ (instancetype)dictionary;
 + (instancetype)dictionaryWithObject:(V)o forKey:(K)k; - (void)setObject:(V)o forKeyedSubscript:(K)key;
 @end
-enum {OBJC_ASSOCIATION_RETAIN=01401};
+enum {OBJC_ASSOCIATION_RETAIN=01401,OBJC_ASSOCIATION_RETAIN_NONATOMIC=1};
 extern "C" { id objc_getAssociatedObject(id,const void *); void objc_setAssociatedObject(id,const void *,id,unsigned long); }
 @interface NSData : NSObject
 + (instancetype)dataWithBytes:(const void *)b length:(NSUInteger)l; @property(readonly) const void *bytes; @property(readonly) NSUInteger length;
@@ -64,6 +67,16 @@ extern "C" { id objc_getAssociatedObject(id,const void *); void objc_setAssociat
 @interface NSArray<T> : NSObject
 + (instancetype)arrayWithObjects:(const T [])o count:(NSUInteger)c;
 - (NSUInteger)countByEnumeratingWithState:(void *)s objects:(id __unsafe_unretained [])o count:(NSUInteger)c;
+- (T)objectAtIndexedSubscript:(NSUInteger)i; @property(readonly) NSUInteger count; @property(readonly) T lastObject;
+@end
+@interface NSMutableArray<T> : NSArray<T>
++ (instancetype)array; + (instancetype)arrayWithCapacity:(NSUInteger)n; - (void)addObject:(T)o; - (void)removeLastObject;
+@end
+@interface NSNull : NSObject
++ (NSNull *)null;
+@end
+@interface NSError : NSObject
+@property(readonly) NSString *localizedDescription;
 @end
 @interface NSFileManager : NSObject
 + (NSFileManager *)defaultManager;
@@ -75,13 +88,17 @@ typedef enum : NSUInteger {MTLFunctionTypeVertex=1,MTLFunctionTypeFragment=2} MT
 typedef enum : NSUInteger {MTLWindingClockwise=0,MTLWindingCounterClockwise=1} MTLWinding;
 typedef struct {double originX,originY,width,height,znear,zfar;} MTLViewport;
 typedef struct {NSUInteger x,y,width,height;} MTLScissorRect;
+typedef NSUInteger MTLPixelFormat;
 @protocol MTLTexture
-@property(readonly) NSUInteger width,height,pixelFormat,sampleCount;
+@property(readonly) NSUInteger width,height,sampleCount; @property(readonly) MTLPixelFormat pixelFormat;
 @end
 typedef struct {NSUInteger x,y,z;} MTLOrigin; typedef struct {NSUInteger width,height,depth;} MTLSize; typedef NSUInteger MTLBlitOption;
+static inline MTLOrigin MTLOriginMake(NSUInteger x,NSUInteger y,NSUInteger z) {return {x,y,z};}
+static inline MTLSize MTLSizeMake(NSUInteger w,NSUInteger h,NSUInteger d) {return {w,h,d};}
 @protocol MTLBlitCommandEncoder
 - (void)copyFromTexture:(id<MTLTexture>)s sourceSlice:(NSUInteger)ss sourceLevel:(NSUInteger)sl sourceOrigin:(MTLOrigin)so sourceSize:(MTLSize)z
               toTexture:(id<MTLTexture>)d destinationSlice:(NSUInteger)ds destinationLevel:(NSUInteger)dl destinationOrigin:(MTLOrigin)dO;
+- (void)endEncoding;
 @end
 @interface NSInvocation : NSObject
 @property(readonly) id target; @property(readonly) SEL selector;
@@ -109,8 +126,14 @@ enum {MTLResourceStorageModeShared=0};
 @protocol MTLBuffer
 @property(readonly) void *contents; @property(readonly) NSUInteger length;
 @end
+@protocol MTLLibrary;
+@protocol MTLRenderPipelineState @end
+@class MTLRenderPipelineDescriptor;
 @protocol MTLDevice
 - (id<MTLBuffer>)newBufferWithBytes:(const void *)b length:(NSUInteger)l options:(NSUInteger)o;
+- (id<MTLBuffer>)newBufferWithLength:(NSUInteger)l options:(NSUInteger)o;
+- (id<MTLLibrary>)newLibraryWithSource:(NSString *)source options:(id)options error:(NSError **)error;
+- (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d error:(NSError **)error;
 @end
 static id gDeviceObject;
 static bool singleSample() {return true;}
@@ -118,19 +141,31 @@ static bool singleSample() {return true;}
 - (void)setFrontFacingWinding:(MTLWinding)w;
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)n indexType:(MTLIndexType)k indexBuffer:(id<MTLBuffer>)b indexBufferOffset:(NSUInteger)o
                 instanceCount:(NSUInteger)i baseVertex:(NSInteger)v baseInstance:(NSUInteger)bi;
+- (void)setRenderPipelineState:(id<MTLRenderPipelineState>)p; - (void)setFragmentTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i;
+- (void)setFragmentBytes:(const void *)b length:(NSUInteger)l atIndex:(NSUInteger)i;
+- (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)n; - (void)endEncoding;
 @end
+enum {MTLLoadActionDontCare=0,MTLStoreActionStore=1};
 @interface MTLRenderPassColorAttachmentDescriptor : NSObject
-@property NSUInteger level,loadAction; @property(readonly) id<MTLTexture> texture;
+@property NSUInteger level,loadAction,slice,depthPlane,storeAction; @property(strong) id<MTLTexture> texture;
 @end
 @interface MTLRenderPassColorAttachmentDescriptorArray : NSObject
 - (MTLRenderPassColorAttachmentDescriptor *)objectAtIndexedSubscript:(NSUInteger)i;
 @end
 @interface MTLRenderPassDescriptor : NSObject
++ (MTLRenderPassDescriptor *)renderPassDescriptor;
 @property(readonly) MTLRenderPassColorAttachmentDescriptorArray *colorAttachments;
 @property(readonly) MTLRenderPassColorAttachmentDescriptor *depthAttachment,*stencilAttachment;
 @end
+@interface MTLRenderPipelineColorAttachmentDescriptor : NSObject
+@property MTLPixelFormat pixelFormat;
+@end
+@interface MTLRenderPipelineColorAttachmentDescriptorArray : NSObject
+- (MTLRenderPipelineColorAttachmentDescriptor *)objectAtIndexedSubscript:(NSUInteger)i;
+@end
 @interface MTLRenderPipelineDescriptor : NSObject
-@property(readonly) id<MTLFunction> vertexFunction,fragmentFunction;
+@property(strong) id<MTLFunction> vertexFunction,fragmentFunction;
+@property(readonly) MTLRenderPipelineColorAttachmentDescriptorArray *colorAttachments;
 @end
 @protocol MTLLibrary
 - (NSArray<NSString *> *)functionNames;
@@ -148,8 +183,17 @@ extern "C" { int nmb_command_buffer_uses_buffer(const NmbCommandBuffer *,const N
 @interface NBBuffer : NBObject
 @property(nonatomic) NmbBuffer *handle;
 @end
+@protocol MTLCommandBuffer;
+typedef void (^MTLCommandBufferHandler)(id<MTLCommandBuffer>);
+@protocol MTLCommandBuffer
+- (void)addCompletedHandler:(MTLCommandBufferHandler)block; - (id<MTLBlitCommandEncoder>)blitCommandEncoder;
+- (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)d;
+@end
 @interface NBCommandBuffer : NBObject
 @property(nonatomic) NmbCommandBuffer *handle;
+@end
+@interface NBEncoder : NBObject
+@property(nonatomic,strong) NBCommandBuffer *commandBuffer;
 @end
 static NSMutableSet *gInFlight;
 static std::mutex gRuntimeHandleLock;

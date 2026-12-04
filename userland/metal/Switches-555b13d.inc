@@ -66,6 +66,15 @@
 //   oneios-gl-flip=1           ONEIOS_GL_FLIP=1 (NativeMetal 0015, an experiment): an OpenGL ES pass into a texture over an
 //                              IOSurface is mirrored top to bottom once more (with oneios-gl-yinvert=0: whatever the
 //                              attachment says); OFF without it
+//   oneios-gl-fan-cache=0      ONEIOS_GL_FAN_CACHE=0 (NativeMetal 0016): an OpenGL ES app's triangle fans and line loops get a new
+//                              index buffer at every draw, as before; ON without it: one shared fan pattern and pages the command
+//                              buffer holds
+//   oneios-gl-resolve=0        ONEIOS_GL_RESOLVE=0 (NativeMetal 0017): a multisample resolve the OpenGL ES renderer names at a
+//                              pass's end is not done, as before; ON without it: a copy, or a draw that mirrors it
+//   oneios-gl-clip=0           ONEIOS_GL_CLIP=0 (NativeMetal 0018): OpenGL ES programs' z and their passes' viewports as before
+//                              (the near half of a 3D GL app's depth range clipped); ON without it: GL's clip space
+//   (oneios-120hz=0 and oneios-120hz=cap are read by NativeMetal 0019's own constructor: an app's 60 Hz cap kept, and
+//    setFrameInterval: as Apple's)
 // Read by the plug-in itself, in NativeMetal 0002 (said in the line below when set, nothing is set here):
 //   oneios-ycbcr-planes=0      the base's gpu-ycbcr-planes=0: two-plane YCbCr surface textures keep their converted image, in
 //                              every process
@@ -140,6 +149,9 @@ __attribute__((constructor)) static void apply() {
         {"oneios-gl-answers=0", "ONEIOS_GL_ANSWERS", "0"},             // NativeMetal 0015 (third round's answers off)
         {"oneios-gl-swizzle=0", "ONEIOS_GL_SWIZZLE", "0"},             // NativeMetal 0015 (depth renderbuffers refused again)
         {"oneios-gl-flip=1", "ONEIOS_GL_FLIP", "1"},                   // NativeMetal 0015 (an experiment)
+        {"oneios-gl-fan-cache=0", "ONEIOS_GL_FAN_CACHE", "0"},         // NativeMetal 0016 (a new index buffer at every fan, as before)
+        {"oneios-gl-resolve=0", "ONEIOS_GL_RESOLVE", "0"},             // NativeMetal 0017 (late multisample resolves not done, as before)
+        {"oneios-gl-clip=0", "ONEIOS_GL_CLIP", "0"},                   // NativeMetal 0018 (GL clip space for z off, as before)
     };
     for (const Flag &flag : flags)
         if (bootWord(args, flag.word)) {
@@ -265,8 +277,9 @@ __attribute__((constructor)) static void apply() {
         os_log(OS_LOG_DEFAULT, "OneiOS metal switches: backboardd's queue priority %{public}s",
                getenv("METAL2VULKAN_QUEUE_PRIORITY") ? getenv("METAL2VULKAN_QUEUE_PRIORITY") : "left to the base (none set)");
     }
-    // Read by the plug-in itself as the device opens (NativeMetal 0002); said here so the log has every switch of the boot.
-    for (const char *word : {"oneios-ycbcr-planes=0", "oneios-compile-here=0"})
+    // Read by the plug-in itself as the device opens (NativeMetal 0002), and by NativeMetal 0019's constructor; said here so the
+    // log has every switch of the boot.
+    for (const char *word : {"oneios-ycbcr-planes=0", "oneios-compile-here=0", "oneios-120hz=0", "oneios-120hz=cap"})
         if (bootWord(args, word)) note(word);
     // Gone in this stack: said, so that an image built for the stack 624bab3 does not look obeyed.
     for (const char *word : {"oneios-pool-cut=0", "oneios-idle-spares=0"})

@@ -1,0 +1,152 @@
+OneiOS, stack 555b13d (NativeMetal 935c468), patches-555b13d/NativeMetal/0019: a third-party app's frames at the panel's rate (the
+iPhone's 60 Hz cap of apps lifted, as CADisableMinimumFrameDurationOnPhone lifts it).
+Upstream: none (OneiOS).
+What: at the end of NativeAdrenoMetalPlugin.mm (after 0005's display links), a constructor that runs as the plug-in loads in a
+third-party app (a main bundle that is an .app whose identifier does not begin with "com.apple."; the plug-in loads at the
+app's first Metal device, which a GL context's renderer makes too):
+1. the byte of QuartzCore's CADeviceDisableMinimumFrameDurationOnPhone() is set to 1, the value an Info.plist with
+   CADisableMinimumFrameDurationOnPhone = YES gives it: the reader's dispatch_once token is run first with an empty block (the
+   reader's own block, which stores the plist's value, then never runs; one running on another thread finishes first), then
+   the byte is written. The addresses are QuartzCore's of 24A446 (userland/metal/hooks: 0x1e7021140 the token, 0x1e3fd9a28 the
+   byte) and nothing is written unless the six instruction words of a reader (CA::Display::DisplayLinkItem::
+   set_preferred_fps_range_locked: adrp + ldr of the token, cmn, b.ne, adrp + ldrb of the byte, at 0x1844c3f78) and the two of
+   the key's own block (adrp + strb of the byte, at 0x184509048) are that build's;
+2. -[CADisplayLink setFrameInterval:] with 1 ("notify at every refresh of the display", the deprecated way cocos2d-x games ask:
+   Geometry Dash) gives the link the display's own rate (preferredFramesPerSecond 0) after Apple's setter, which takes 1 as
+   60 frames a second. An interval of 2 or more and every preferredFramesPerSecond / preferredFrameRateRange an app asks are
+   kept: nothing is raised above what an app asks (an app that asks 60, as Unity's targetFrameRate or MTKView's default do,
+   stays at 60).
+Why: owner, run-gl6 (2026-12-04): games present exactly 60 a second ("apart by 2 refresh" in oneios-display-pace) while
+Safari reaches about 108, so the system runs at 120. Read in 24A446's QuartzCore: when CAHighFrameRateRestrictionEnabled() (a
+ProMotion phone: CADevicePrefers60HzAPT) and the byte is 0, the frame interval of a display link, of a dynamic frame rate
+source, of a CAAnimation and of a CAMetalLayer drawable's presentation (-[CAMetalDrawable present]) are clamped to at least
+3 of the display's 240 Hz quanta (80 Hz) and 4 preferred (60 Hz); -[CADisplayLink setFrameInterval:n] sets 60 / n frames a
+second on every display. Apple's own apps are exempt (CADeviceIsAppleBundle, and their links carry a high frame rate reason),
+and they are left alone here.
+Battery: only an app that asked for every refresh or the display's maximum draws more often, as on a real iPhone with the
+key. The render server, Apple's apps and an app that asks a rate are unchanged.
+NOT covered: a display link whose rate was set before the plug-in loaded keeps its clamped interval until it is set again (a
+game sets its link's rate after its GL or Metal device: cocos2d-x's CCDirectorCaller after its EAGLView, Unity after its
+graphics); an app that never opens a Metal device (no plug-in in it).
+Logs (iOS's log; oneios-oslog keeps them: apps=1 for the installed apps, and the match= rule "OneiOS frame rate"): "OneiOS
+frame rate: ID: the 60 Hz cap of apps lifted (the app's Info.plist: none|YES|not YES)" or "... NOT lifted: WHY", and the first
+two "a display link's frameInterval 1 at the display's rate". 0005's "OneiOS display links: NAME kept: CLASS asks MIN..MAX,
+PREF" lines say what the app asks.
+Tested: the words and addresses read in the 24A446 cache (ipsw dsc disass/dump; docs/gpu.md 7.1 has the commands); the
+stage's address check finds every address in the hooks file; the plug-in's Objective-C++ parsed by clang against stand-in
+headers. Not compiled with the SDK before this CI, not run on a phone.
+Applies only after: 0005-display-links-at-panel-rate.patch
+Switch: boot argument oneios-120hz=0: neither (Apple's 60 Hz cap and frameInterval, as before); oneios-120hz=cap: 1 only.
+Removable: yes (ONEIOS_METAL_SKIP=app-frame-rate-cap-lifted).
+Risk: a third-party app's process only, and only when QuartzCore's words match. What changes for it is what the key changes.
+
+diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
+index c77d870..def8955 100755
+--- a/NativeAdrenoMetalPlugin.mm
++++ b/NativeAdrenoMetalPlugin.mm
+@@ -1210,3 +1210,105 @@ __attribute__((constructor)) static void oneiosDisplayLinks() {
+     if (s) screenMadeOriginal = (Maker)method_setImplementation(s, (IMP)screenMade);
+     os_log(OS_LOG_DEFAULT, "OneiOS display links: hooked (made %d fps 1 range 1)", makers);
+ }
++
++// OneiOS (NativeMetal 0019): an app's frames at the panel's rate. At the end of NativeAdrenoMetalPlugin.mm (after 0005's
++// display links), docs/gpu.md 7.1.
++//
++// Why: on an iPhone whose display runs above 60 Hz, Core Animation keeps an app at 60 frames a second unless its Info.plist
++// says CADisableMinimumFrameDurationOnPhone = YES. The same check runs here, the guest being an iPhone18,2: the owner's games
++// presented exactly 60 a second ("apart by 2 refresh" in oneios-display-pace) while Safari reached about 108. Read in
++// 24A446's QuartzCore: CADeviceDisableMinimumFrameDurationOnPhone() reads the key once from the main bundle (dispatch_once,
++// a byte in QuartzCore's data), and the frame interval of a display link (CA::Display::DisplayLinkItem::set_preferred_fps_
++// range_locked), of a dynamic frame rate source, of a CAAnimation and the presentation of a CAMetalLayer drawable
++// (-[CAMetalDrawable present]) are clamped to at least 3 of the display's 240 Hz quanta (80 Hz) and 4 preferred (60 Hz)
++// when CAHighFrameRateRestrictionEnabled() and not that byte. Apple's apps are exempt where it matters (CADeviceIsAppleBundle,
++// and their links carry a high frame rate reason).
++// What: in an app's process (a main bundle that is an .app whose identifier does not begin with "com.apple."), when the
++// plug-in loads (the app's first Metal device: a GL context's renderer makes one too):
++//   1. the byte the key would have set is set, as the key would set it: the cap is lifted. The dispatch_once token of its
++//      reader is run first with an empty block (so that the reader's own block, which would store the Info.plist's value,
++//      never runs after this, and a reader running on another thread finishes first), then the byte written. Both addresses
++//      are QuartzCore's of 24A446, checked before anything is written: the four instruction words of a reader
++//      (set_preferred_fps_range_locked: adrp + ldr of the token, adrp + ldrb of the byte) and the two of the key's own block
++//      (adrp + strb of the byte) must be the ones of that build, else nothing is written and the log says so. A display link
++//      whose rate was set before the plug-in loaded keeps its clamped interval until its rate is set again.
++//   2. -[CADisplayLink setFrameInterval:] with 1 ("notify at every refresh of the display": the deprecated way cocos2d-x
++//      games ask) gives the link the display's own rate (preferredFramesPerSecond 0) after Apple's setter, which takes 1 as
++//      60 frames a second on every display. An interval of 2 or more and every preferredFramesPerSecond or
++//      preferredFrameRateRange an app asks are kept as asked: an app that asks 60 (Unity's targetFrameRate, MTKView's
++//      default) stays at 60; nothing is raised past what the app asks.
++// Battery: only apps that asked for every refresh (or the display's maximum) draw more often, as on a real iPhone with the
++// key; the render server's and Apple's apps' rates are unchanged.
++// Switch: boot argument oneios-120hz=0 does neither; oneios-120hz=cap does 1 only (setFrameInterval: as Apple's).
++// What it logs (iOS's log, once a process): "OneiOS frame rate: NAME: the 60 Hz cap of apps lifted (the app's Info.plist:
++// KEY)", or "... not lifted: WHY"; "OneiOS frame rate: NAME: a display link's frameInterval 1 at the display's rate" (the
++// first two).
++#include <dispatch/dispatch.h>
++namespace oneios_frame_rate {
++static void (*intervalOriginal)(id, SEL, long);
++static std::atomic<int> intervalsSaid{0};
++static void interval(id self, SEL selector, long asked) {
++    intervalOriginal(self, selector, asked);
++    if (asked > 1) return;
++    ((void (*)(id, SEL, long))objc_msgSend)(self, sel_registerName("setPreferredFramesPerSecond:"), 0);
++    if (intervalsSaid.fetch_add(1) < 2)
++        os_log(OS_LOG_DEFAULT, "OneiOS frame rate: %{public}s: a display link's frameInterval 1 at the display's rate", getprogname());
++}
++// The main bundle is a third party's app: an .app not of Apple's. Its identifier and what its Info.plist says of the key.
++static bool thirdPartyApp(char *identifier, size_t size, const char **key) {
++    CFBundleRef main = CFBundleGetMainBundle();
++    if (!main) return false;
++    CFURLRef url = CFBundleCopyBundleURL(main);
++    char path[1024] = {};
++    const bool app = url && CFURLGetFileSystemRepresentation(url, true, (UInt8 *)path, sizeof path) && strlen(path) > 4 &&
++                     !strcmp(path + strlen(path) - 4, ".app");
++    if (url) CFRelease(url);
++    CFStringRef name = CFBundleGetIdentifier(main);
++    if (!app || !name || !CFStringGetCString(name, identifier, (CFIndex)size, kCFStringEncodingUTF8)) return false;
++    CFTypeRef said = CFBundleGetValueForInfoDictionaryKey(main, CFSTR("CADisableMinimumFrameDurationOnPhone"));
++    *key = !said ? "none" : (CFGetTypeID(said) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)said)) ? "YES" : "not YES";
++    return strncmp(identifier, "com.apple.", 10) != 0;
++}
++}   // namespace oneios_frame_rate
++
++__attribute__((constructor)) static void oneiosFrameRate() {
++    using namespace oneios_frame_rate;
++    char args[1100] = {};
++    size_t size = sizeof(args) - 1;
++    if (sysctlbyname("kern.bootargs", args, &size, nullptr, 0)) args[0] = 0;
++    const char *mode = bootArgToken(args, "oneios-120hz=");
++    if (mode && !strncmp(mode, "oneios-120hz=0", 14) && (mode[14] == 0 || mode[14] == ' ')) return;
++    const bool capOnly = mode && !strncmp(mode, "oneios-120hz=cap", 16) && (mode[16] == 0 || mode[16] == ' ');
++    char identifier[256] = {};
++    const char *key = "none";
++    if (!thirdPartyApp(identifier, sizeof identifier, &key)) return;
++#if defined(__arm64e__) && !TARGET_OS_OSX
++    // QuartzCore's of 24A446: the reader's words at 0x1844c3f78 (token) and +0x10 (byte), the key's block's at 0x184509048
++    const char *why = nullptr;
++    if (void *start = dlsym(RTLD_DEFAULT, "CARenderServerStart")) {
++        const uintptr_t slide = (uintptr_t)ptrauth_strip(start, ptrauth_key_function_pointer) - 0x1846dce88;
++        // adrp x9; ldr x9, [x9, #0x140]; cmn x9, #1; b.ne (its dispatch_once); adrp x9; ldrb w9, [x9, #0xa28]
++        const uint32_t reader[6] = {0xd0315ae9, 0xf940a129, 0xb100053f, 0x54001361, 0xd02fd8a9, 0x3968a129};
++        const uint32_t block[2] = {0x902fd688, 0x3928a100};                                    // adrp x8; strb w0, [x8, #0xa28]
++        uint32_t seen[6] = {}, stored[2] = {};
++        if (!readTask(0x1844c3f78 + slide, seen, sizeof seen) || !readTask(0x184509048 + slide, stored, sizeof stored)) {
++            why = "QuartzCore's code could not be read";
++        } else if (memcmp(seen, reader, sizeof reader) || memcmp(stored, block, sizeof block)) {
++            why = "QuartzCore is not 24A446's (its words differ)";
++        } else {
++            dispatch_once((dispatch_once_t *)(0x1e7021140 + slide), ^{});   // the reader's token: its own block never runs now
++            const uint8_t lifted = 1;
++            if (!writeTask(0x1e3fd9a28 + slide, &lifted, sizeof lifted)) why = "the byte could not be written";
++        }
++    } else {
++        why = "no CARenderServerStart (QuartzCore not loaded)";
++    }
++    if (why) os_log(OS_LOG_DEFAULT, "OneiOS frame rate: %{public}s: the 60 Hz cap of apps NOT lifted: %{public}s (the app's Info.plist: %{public}s)",
++                    identifier, why, key);
++    else os_log(OS_LOG_DEFAULT, "OneiOS frame rate: %{public}s: the 60 Hz cap of apps lifted (the app's Info.plist: %{public}s)", identifier, key);
++#endif
++    if (capOnly) return;
++    Class link = objc_getClass("CADisplayLink");
++    Method m = link ? class_getInstanceMethod(link, sel_registerName("setFrameInterval:")) : nullptr;
++    if (m) intervalOriginal = (void (*)(id, SEL, long))method_setImplementation(m, (IMP)interval);
++}

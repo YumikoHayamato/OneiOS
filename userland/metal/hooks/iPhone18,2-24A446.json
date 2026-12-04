@@ -17,7 +17,11 @@
     {"value": "0x1846dce88", "what": "CARenderServerStart, the anchor the slide is taken from"},
     {"value": "0x184461838", "what": "framebuffer_pixel_format"},
     {"value": "0x184461928", "what": "its branch (only patched with the boot argument sheng-fb-bgra=1)"},
-    {"value": "0x184541f10", "what": "the CADeviceIsVirtualized block (named in comments only)"}
+    {"value": "0x184541f10", "what": "the CADeviceIsVirtualized block (named in comments only)"},
+    {"value": "0x1844c3f78", "what": "NativeMetal 0019: CA::Display::DisplayLinkItem::set_preferred_fps_range_locked's reader of CADeviceDisableMinimumFrameDurationOnPhone: adrp+ldr of its dispatch_once token, cmn, b.ne, adrp+ldrb of the byte (six words checked before any write)"},
+    {"value": "0x184509048", "what": "NativeMetal 0019: ___CADeviceDisableMinimumFrameDurationOnPhone_block_invoke's adrp+strb of the byte (two words checked)"},
+    {"value": "0x1e7021140", "what": "NativeMetal 0019: CADeviceDisableMinimumFrameDurationOnPhone::once, its dispatch_once token (__DATA_DIRTY.__bss)"},
+    {"value": "0x1e3fd9a28", "what": "NativeMetal 0019: CADeviceDisableMinimumFrameDurationOnPhone::disabled (byte, __DATA.__bss): 1 = the app's Info.plist says CADisableMinimumFrameDurationOnPhone"}
   ],
   "no_address": "RenderBox, WebGPU and ANGLE are told a GPU family by the caller's image path (dladdr): /System/Library/PrivateFrameworks/RenderBox.framework/RenderBox, .../WebGPU.framework/WebGPU and .../WebCore.framework/Frameworks/libANGLE-shared.dylib are all in this cache under those paths. The frontend's quartzCoreCallers diagnostic holds offsets of the iOS 17 (21H461) QuartzCore; it only reads, inside QuartzCore's image, and is left as upstream has it."
 }
