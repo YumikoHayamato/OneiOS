@@ -1924,6 +1924,7 @@ pub fn vm_boot(adb: &Adb, image: &str, out: &str, o: &Options) -> Result<()> {
         bail!("--haptic-min: 0 to 1000");
     }
     text = crate::take23::apply_haptic_min(&text, t23.haptic_min);
+    text = crate::take23::apply_haptic_series(&text, t23.haptic_series)?;
     if t23.fill_after_stop || orch.is_some() {
         let (start, after) = match &orch {
             Some(orch) => (format!("{}{}", crate::take23::HOSTMEM, crate::take23::orch_start(orch)), "orch_end\n"),

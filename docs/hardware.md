@@ -1236,8 +1236,9 @@ ticks), so bridgectl counted them "under the floor not played". Now:
   the HAL's TICK). Console: `ONEIOS HAPTIC: native impacts: a short burst under 150 of 1000 goes as a vibrate request`.
 What the first test must show (ringtone preview with Synchronized, in Settings > Sounds & Haptics > Ringtone): the phone
 vibrates in time with it; bridge.txt says taps of a rhythm were played; serial.txt's `ONEIOS HAPTIC: play` lines at 95-122
-as before. If it is still felt too weakly: a higher `ONEIOS_HAPTIC_SERIES_LEVEL` for `bridgectl serve` (vm-boot has no
-option for it yet: the default is 300), or `--haptic-native` (the HAL's presets for the stronger taps).
+as before. If it is felt too weakly: `vm-boot --haptic-series N` (bridgectl serve's `ONEIOS_HAPTIC_SERIES_LEVEL`; 300 when
+not given, 0 drops the taps as take24 did; boot-next.sh `ONEIOS_HAPTIC_SERIES=N`), or `--haptic-native` (the HAL's presets
+for the stronger taps).
 
 ### The phone [F]
 

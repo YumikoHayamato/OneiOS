@@ -1781,6 +1781,11 @@ DIR (`phone-vmboot`), prints the run's disk, store and pool lines and crosvm's l
   CMPhoto's HEIC tiles; `kernel/patches/oneios-hosted/codec/README.md`). Refused for an Image without the node; without the
   flag the node finds no device and iOS encodes in software. `vmboot::tests::an_image_with_the_decoders_pool_always_gets_it_and_the_device_only_when_asked` checks
   the device's word and its absence. Not run on the phone.
+- The level of a rhythm's taps: `--haptic-series N` (2026-12-04, a bridgectl of agent/biground or later): `bridgectl
+  serve` gets `ONEIOS_HAPTIC_SERIES_LEVEL=N` beside `--haptic-min`'s floor. Such a bridgectl plays a tap of a rhythm under
+  the floor (a ringtone's Synchronized haptics: 20 ms taps at 95-122 of 1000 in run-gl6, all dropped by the floor of 150)
+  at N of 1000 and at least 30 ms (its default 300; 0 drops them as take24 did); docs/hardware.md 5 says what a rhythm is.
+  Refused above 1000 or for a script without the bridge's line (`take23::tests`, beside the floor's check).
 - The host-side switches of agent/host (2026-12-03, `hostsw.rs`, ported 2026-12-04): `--audio-underrun MODE`,
   `--audio-speaker`, `--audio-device ID`, `--audio-performance MODE` (with `--crosvm FILE`), `--haptic-native` (bridgectl
   serve on the vibrator HAL with ONEIOS_HAPTIC_NATIVE_IMPACTS=1; with the Image's `oneios_native_impacts=1`),
