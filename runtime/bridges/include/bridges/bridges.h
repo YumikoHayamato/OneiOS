@@ -139,11 +139,17 @@ br_haptic *br_haptic_open_sim(void);
 // What reached this side: requests from the guest (vibrate, stop, and those a newer one replaced before the worker
 // started them) and what the device then did. br_haptic_report logs them as one "haptics: counters:" line; the
 // worker also logs the first 8 effects and every power of two after that.
-typedef struct { uint64_t vib, stop, replaced, played, stopped, failed, impacts; } br_haptic_stats;
+typedef struct { uint64_t vib, stop, replaced, played, stopped, failed, impacts, lifted; } br_haptic_stats;
 void br_haptic_stats_get(br_haptic *h, br_haptic_stats *out);
 void br_haptic_report(br_haptic *h);
 // The mapping, exposed for tests: iOS intensity/frequency to the effect's parameters.
 void br_haptic_map(unsigned intensity, unsigned frequency_hz, unsigned *period_ms, unsigned *magnitude);
+// 2026-12-04: a rhythm of taps (a ringtone's "Synchronized" haptics, Music Haptics, a picker turning): a short request (20 ms
+// or less) 40 ms or more after the last one begins a tap; a tap is in a rhythm when it and the three taps before it are each
+// at most 500 ms apart; a longer request (a long vibration's segment) ends the rhythm. br_haptic_rhythm_note records a
+// request at now_ms and says whether it is a tap of a rhythm (the floor of ONEIOS_HAPTIC_MIN_INTENSITY then does not drop it).
+typedef struct { uint64_t taps[4]; unsigned count; uint64_t last_ms; } br_haptic_rhythm;
+bool br_haptic_rhythm_note(br_haptic_rhythm *r, uint64_t now_ms, uint32_t on_ms);
 // The evdev back end's device search: writes the node path of the first device whose EV_FF bits
 // have FF_PERIODIC. Returns 0 or -1.
 int  br_haptic_find(const char *dev_dir, char *path, size_t size);

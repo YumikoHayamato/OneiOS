@@ -70,6 +70,7 @@ struct br_haptic {
   unsigned intensity, frequency_hz, impact_kind, request, active_kind;
   bool impact_enabled;             // HAL preset inventory + explicit opt-in
   uint64_t impact_until_ms;        // bound off(): never cancel an already-finished native tick
+  br_haptic_rhythm rhythm;    // the taps of the last second or so (br_haptic_rhythm_note), under lock
   int effect;                 // -1 until the first upload
   bool playing;
   unsigned failures;
@@ -222,9 +223,10 @@ void br_haptic_report(br_haptic *h)
   if (!h) return;
   br_haptic_stats_get(h, &s);
   br_log(1, "haptics: counters: %llu requests from the guest (%llu vibrate, %llu stop; %llu replaced before they started), "
-         "%llu effects played, %llu stopped, %llu failed on %s (%llu discrete impacts)", (unsigned long long)(s.vib + s.stop + s.impacts), (unsigned long long)s.vib,
+         "%llu effects played, %llu stopped, %llu failed on %s (%llu discrete impacts; %llu taps of rhythms lifted over the floor)",
+         (unsigned long long)(s.vib + s.stop + s.impacts), (unsigned long long)s.vib,
          (unsigned long long)s.stop, (unsigned long long)s.replaced, (unsigned long long)s.played, (unsigned long long)s.stopped,
-         (unsigned long long)s.failed, h->name, (unsigned long long)s.impacts);
+         (unsigned long long)s.failed, h->name, (unsigned long long)s.impacts, (unsigned long long)s.lifted);
 }
 
 // ---- the stand-in actuator (haptics=sim: a PC boot, which has no vibrator) --------------------------------
@@ -247,6 +249,36 @@ br_haptic *br_haptic_open_sim(void)
   return h;
 }
 
+bool br_haptic_rhythm_note(br_haptic_rhythm *r, uint64_t now_ms, uint32_t on_ms)
+{
+  if (on_ms > 20) { r->count = 0; r->last_ms = now_ms; return false; }        // a long vibration's segment: no rhythm
+  const bool new_tap = r->last_ms == 0 || now_ms - r->last_ms >= 40;
+  r->last_ms = now_ms;
+  if (new_tap) {
+    if (r->count && now_ms - r->taps[(r->count - 1) % 4] > 500) r->count = 0;  // too long after the last tap: a new rhythm
+    r->taps[r->count % 4] = now_ms;
+    r->count++;
+  }
+  return r->count >= 4;    // this tap and the three before it, each at most 500 ms after the one before
+}
+
+// 2026-12-04: ONEIOS_HAPTIC_SERIES_LEVEL=N (0: off, the floor drops every weak request as take24 did; default 300). A request
+// under the floor that is a tap of a rhythm (br_haptic_rhythm_note) is played at N of 1000 and at least 30 ms long. Why:
+// the owner's ringtone with "Synchronized" haptics never vibrated (02/12, 04/12). The motor log of run-gl6 (15:50:05-08 UTC,
+// kernel-haptic): a tap every 80-250 ms, each 20 ms at 95-122 of 1000 (peak 4016 of 32768 on the Actuator), every one under
+// the floor of 150 that --haptic-min sets, so bridge.txt counted them "under the floor not played". Isolated weak ticks (the
+// UI's selection ticks, take23's phantom ones) and a long vibration's weak tail are not rhythms and are still dropped.
+static unsigned haptic_series_level(void)
+{
+  static int level = -1;
+  if (level < 0) {
+    const char *e = getenv("ONEIOS_HAPTIC_SERIES_LEVEL");
+    long v = e && *e ? strtol(e, NULL, 10) : 300;
+    level = v < 0 ? 0 : v > 1000 ? 1000 : (int)v;
+  }
+  return (unsigned)level;
+}
+
 // take24: ONEIOS_HAPTIC_MIN_INTENSITY=N (1..1000, unset or 0: every request is played, as before). A vibrate request
 // weaker than N is not played. Why: iOS's own UI feedback (UIKit's selection and slider ticks: Control Center's pages, each
 // step of the volume keys) reaches the guest's Actuator as samples of about 12 % of full scale, and the map above lifts
@@ -267,6 +299,25 @@ void br_haptic_vib(br_haptic *h, uint32_t on_ms, unsigned intensity, unsigned fr
 {
   if (!h) return;
   const unsigned min = haptic_min_intensity();
+  bool rhythm = false;
+  if (min && on_ms && intensity) {
+    pthread_mutex_lock(&h->lock);
+    rhythm = br_haptic_rhythm_note(&h->rhythm, haptic_ms(), on_ms);
+    pthread_mutex_unlock(&h->lock);
+  }
+  if (on_ms && intensity && intensity < min && rhythm && haptic_series_level() > intensity) {
+    // a tap of a rhythm: played, at the series' level and at least 30 ms (a 20 ms buzz this weak is not felt)
+    static unsigned long long lifted;                  // guarded by the lock below
+    pthread_mutex_lock(&h->lock);
+    h->stats.lifted++;
+    const unsigned long long n = ++lifted;
+    pthread_mutex_unlock(&h->lock);
+    if ((n & (n - 1)) == 0)
+      br_log(1, "haptics: %llu tap(s) of a rhythm under the floor played (the last: %u ms, intensity %u -> %u of 1000, floor %u; ONEIOS_HAPTIC_SERIES_LEVEL)",
+             n, on_ms, intensity, haptic_series_level(), min);
+    intensity = haptic_series_level();
+    if (on_ms < 30) on_ms = 30;
+  }
   if (on_ms && intensity && intensity < min) {
     static unsigned long long skipped;                 // guarded by the lock below
     pthread_mutex_lock(&h->lock);

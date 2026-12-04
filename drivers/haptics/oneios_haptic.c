@@ -102,6 +102,11 @@ static volatile uint64_t oh_sent_vib, oh_sent_stop, oh_sent_impact, oh_send_fail
 static LCK_MTX_DECLARE(oh_llock, &oh_grp);
 static uint32_t oh_log_level = 1;       /* oneios_haptic_log */
 static uint32_t oh_hold_ms;             /* oneios_haptic_hold */
+/* oneios_haptic_impact_min (2026-12-04, default 150 of 1000, 0: every short burst): with native impacts, a short isolated
+ * burst weaker than this is sent as a 20 ms vibrate request, not as an impact, so the host's floor (vm-boot --haptic-min,
+ * 150) and its rule for rhythms of taps judge it as before: iOS's weak UI ticks (8 to 122 of 1000, take23's phantom
+ * vibrations) would otherwise come back as the HAL's TICK, which the floor never sees. */
+static uint32_t oh_impact_min = 150;
 static uint64_t oh_log_sec;
 static uint32_t oh_log_in_sec, oh_log_skipped, oh_log_lines;
 
@@ -431,7 +436,11 @@ oneios_haptic_actuator_play(const int16_t *frames, uint32_t count, uint32_t chan
 		 * of a sustained waveform. The 3 thresholds are experimental. */
 		uint32_t kind = r.intensity <= 250 ? OB_IMPACT_LIGHT :
 		    r.intensity <= 800 ? OB_IMPACT_MEDIUM : OB_IMPACT_HEAVY;
-		(void)oneios_haptic_impact(kind);
+		if (r.intensity < oh_impact_min) {
+			(void)oh_vib(OA_TAP_MS, r.intensity, 0, "Actuator: a short burst under oneios_haptic_impact_min");
+		} else {
+			(void)oneios_haptic_impact(kind);
+		}
 	}
 	if (over && oh_log_ok()) {
 		char at[48];
@@ -766,6 +775,12 @@ oneios_haptic_start(void)
 	    oh_native_impacts ? "enabled" : "off", impact_optin, oneios_bridge_features());
 	(void)PE_parse_boot_argn("oneios_haptic_log", &oh_log_level, sizeof(oh_log_level));
 	(void)PE_parse_boot_argn("oneios_haptic_hold", &oh_hold_ms, sizeof(oh_hold_ms));
+	(void)PE_parse_boot_argn("oneios_haptic_impact_min", &oh_impact_min, sizeof(oh_impact_min));
+	oh_impact_min = oh_impact_min > 1000u ? 1000u : oh_impact_min;
+	if (oh_native_impacts) {
+		printf("ONEIOS HAPTIC: native impacts: a short burst under %u of 1000 goes as a vibrate request (oneios_haptic_impact_min)\n",
+		    oh_impact_min);
+	}
 	oh_hold_ms = oh_hold_ms > 40u ? 40u : oh_hold_ms;
 	printf("ONEIOS HAPTIC: motor log: %s (oneios_haptic_log=%u); hold %u ms%s (oneios_haptic_hold)\n",
 	    oh_log_level == 0 ? "the first 24 lines only" : oh_log_level == 1u ? "every request with its time, at most 20 lines a second" :

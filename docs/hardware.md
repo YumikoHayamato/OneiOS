@@ -1213,6 +1213,28 @@ addresses are the binary's, unslid):
 
 ## 5. Vibration and haptics
 
+### "Synchronized" haptics: a rhythm of weak taps (2026-12-04; built and host-tested, not run on the phone)
+
+The owner's ringtone with **Synchronized** haptics never vibrated (02/12, 04/12). The motor log of run-gl6 (kernel-haptic,
+15:50:05-08 UTC) shows why: the pattern reached the Actuator as a tap every 80 to 250 ms, each 20 ms at 95-122 of 1000
+(peak 4016 of 32768), every one under the floor of 150 that `vm-boot --haptic-min` sets (take24, against iOS's weak UI
+ticks), so bridgectl counted them "under the floor not played". Now:
+- bridgectl (`runtime/bridges/haptics/haptic.c`, `br_haptic_rhythm_note`): a short request (20 ms or less) at least 40 ms
+  after the last begins a tap; a tap is in a rhythm when it and the three taps before it are each at most 500 ms apart; a
+  longer request (a long vibration's 50 ms segment) ends the rhythm. A tap of a rhythm under the floor is played at
+  `ONEIOS_HAPTIC_SERIES_LEVEL` (default 300 of 1000; 0: off, as take24) and at least 30 ms. Isolated weak ticks and a long
+  vibration's weak tail (the phantom pairs of take23 and run-gl6) are still dropped. bridge.txt: `haptics: N tap(s) of a
+  rhythm under the floor played (...)` and the counters line's `taps of rhythms lifted over the floor`. Host tests:
+  `test_bridges` (the run-gl6 sequence is a rhythm, the phantom pair and its renewals are not).
+- The guest (`drivers/haptics/oneios_haptic.c`): with native impacts (`oneios_native_impacts=1` and vm-boot
+  `--haptic-native`), a short burst under `oneios_haptic_impact_min` (default 150, the floor's default) goes as a 20 ms
+  vibrate request, not as an impact, so the floor and the rhythm rule judge it (weak UI ticks would otherwise come back as
+  the HAL's TICK). Console: `ONEIOS HAPTIC: native impacts: a short burst under 150 of 1000 goes as a vibrate request`.
+What the first test must show (ringtone preview with Synchronized, in Settings > Sounds & Haptics > Ringtone): the phone
+vibrates in time with it; bridge.txt says taps of a rhythm were played; serial.txt's `ONEIOS HAPTIC: play` lines at 95-122
+as before. If it is still felt too weakly: a higher `ONEIOS_HAPTIC_SERIES_LEVEL` for `bridgectl serve` (vm-boot has no
+option for it yet: the default is 300), or `--haptic-native` (the HAL's presets for the stronger taps).
+
 ### The phone [F]
 
 - Actuator: an LRA on a **Cirrus CS40L26A**, I2C address 0x40 (`cirrus,cs40l26a`, `e3q_eur_openx_w00_r09.dts` line
@@ -2877,6 +2899,13 @@ With `pen=auto` in the session's `xnuhost.conf` (or `--set pen=auto`):
 knows: tilt and pressure then stay as the driver made them (pressure 0..1, no angles).
 
 ## 7g. Video encoder (hevc-encoder, 2026-11-15; host done, guest archive not yet built) and the native VM's video decoder (take18b, 2026-11-26)
+
+**2026-12-04: the encoder on the native VM too** (built into the codec archive, off without an Image of `--media
+--media-encoder` and vm-boot `--video-encoder`; not run anywhere): upstream's encoder edits (tile sessions for CMPhoto's HEIC,
+the hvcC levels, small HEVC sessions, 10-bit pictures) applied before the decoder's; crosvm's own virtio-media encoder
+(MediaCodec's encoders) behind a second media node. Screen recording (ReplayKit) then encodes on the phone, so its frame rate
+is no longer bounded by the guest's software H.264 (about 37 a second, 04/12). `kernel/patches/oneios-hosted/codec/README.md`
+says what the first session must show.
 
 **The native VM's hardware video decoder (take18b; built, QEMU-booted without a device, not run on the phone).** In the
 crosvm VM YouTube in Safari decoded on the guest's CPU (take15 to take17: mediaplaybackd 70-130 %, heat, 1080p pictures
