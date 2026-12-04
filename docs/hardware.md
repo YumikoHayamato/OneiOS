@@ -1220,12 +1220,16 @@ The owner's ringtone with **Synchronized** haptics never vibrated (02/12, 04/12)
 (peak 4016 of 32768), every one under the floor of 150 that `vm-boot --haptic-min` sets (take24, against iOS's weak UI
 ticks), so bridgectl counted them "under the floor not played". Now:
 - bridgectl (`runtime/bridges/haptics/haptic.c`, `br_haptic_rhythm_note`): a short request (20 ms or less) at least 40 ms
-  after the last begins a tap; a tap is in a rhythm when it and the three taps before it are each at most 500 ms apart; a
-  longer request (a long vibration's 50 ms segment) ends the rhythm. A tap of a rhythm under the floor is played at
-  `ONEIOS_HAPTIC_SERIES_LEVEL` (default 300 of 1000; 0: off, as take24) and at least 30 ms. Isolated weak ticks and a long
-  vibration's weak tail (the phantom pairs of take23 and run-gl6) are still dropped. bridge.txt: `haptics: N tap(s) of a
-  rhythm under the floor played (...)` and the counters line's `taps of rhythms lifted over the floor`. Host tests:
-  `test_bridges` (the run-gl6 sequence is a rhythm, the phantom pair and its renewals are not).
+  after the last begins a tap; a tap is in a rhythm when it and the three taps before it are each at most 500 ms apart and
+  the taps so spaced began at least 600 ms before it (the ringtone of run-gl6 from its fifth tap on; a quick flick of 4 or
+  5 UIKit ticks in a few hundred ms is none); a longer request (a long vibration's 50 ms segment) ends the rhythm. A tap of
+  a rhythm under the floor is played at `ONEIOS_HAPTIC_SERIES_LEVEL` (default 300 of 1000; 0: off, as take24) and at least
+  30 ms. Isolated weak ticks and a long vibration's weak tail (the phantom pairs of take23 and run-gl6) are still dropped.
+  What it changes besides: a longer run of weak UI ticks (a picker turned for more than about half a second, a volume key
+  held) is felt from then on, as taps of 300; iOS's Settings > Sounds & Haptics > System Haptics off stops those at their
+  source. bridge.txt: `haptics: N tap(s) of a rhythm under the floor played (...)` and the counters line's `taps of
+  rhythms lifted over the floor`. Host tests: `test_bridges` (the run-gl6 sequence is a rhythm from its fifth tap, a quick
+  flick of ticks is not, the phantom pair and its renewals are not).
 - The guest (`drivers/haptics/oneios_haptic.c`): with native impacts (`oneios_native_impacts=1` and vm-boot
   `--haptic-native`), a short burst under `oneios_haptic_impact_min` (default 150, the floor's default) goes as a 20 ms
   vibrate request, not as an impact, so the floor and the rhythm rule judge it (weak UI ticks would otherwise come back as

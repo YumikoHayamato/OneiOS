@@ -256,10 +256,13 @@ bool br_haptic_rhythm_note(br_haptic_rhythm *r, uint64_t now_ms, uint32_t on_ms)
   r->last_ms = now_ms;
   if (new_tap) {
     if (r->count && now_ms - r->taps[(r->count - 1) % 4] > 500) r->count = 0;  // too long after the last tap: a new rhythm
+    if (!r->count) r->first_ms = now_ms;
     r->taps[r->count % 4] = now_ms;
     r->count++;
   }
-  return r->count >= 4;    // this tap and the three before it, each at most 500 ms after the one before
+  // this tap and the three before it, each at most 500 ms after the one before, and the taps so spaced begun 600 ms or more
+  // before (UIKit's ticks of a quick flick come 4 or 5 in a few hundred ms: they stay under the floor, as take24 wanted)
+  return r->count >= 4 && now_ms - r->first_ms >= 600;
 }
 
 // 2026-12-04: ONEIOS_HAPTIC_SERIES_LEVEL=N (0: off, the floor drops every weak request as take24 did; default 300). A request
@@ -267,7 +270,8 @@ bool br_haptic_rhythm_note(br_haptic_rhythm *r, uint64_t now_ms, uint32_t on_ms)
 // the owner's ringtone with "Synchronized" haptics never vibrated (02/12, 04/12). The motor log of run-gl6 (15:50:05-08 UTC,
 // kernel-haptic): a tap every 80-250 ms, each 20 ms at 95-122 of 1000 (peak 4016 of 32768 on the Actuator), every one under
 // the floor of 150 that --haptic-min sets, so bridge.txt counted them "under the floor not played". Isolated weak ticks (the
-// UI's selection ticks, take23's phantom ones) and a long vibration's weak tail are not rhythms and are still dropped.
+// UI's selection ticks, take23's phantom ones), a quick flick's few ticks and a long vibration's weak tail are not rhythms
+// and are still dropped; a longer run of UI ticks (a picker turned on and on) is.
 static unsigned haptic_series_level(void)
 {
   static int level = -1;

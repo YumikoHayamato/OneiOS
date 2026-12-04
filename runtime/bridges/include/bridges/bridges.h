@@ -146,9 +146,10 @@ void br_haptic_report(br_haptic *h);
 void br_haptic_map(unsigned intensity, unsigned frequency_hz, unsigned *period_ms, unsigned *magnitude);
 // 2026-12-04: a rhythm of taps (a ringtone's "Synchronized" haptics, Music Haptics, a picker turning): a short request (20 ms
 // or less) 40 ms or more after the last one begins a tap; a tap is in a rhythm when it and the three taps before it are each
-// at most 500 ms apart; a longer request (a long vibration's segment) ends the rhythm. br_haptic_rhythm_note records a
-// request at now_ms and says whether it is a tap of a rhythm (the floor of ONEIOS_HAPTIC_MIN_INTENSITY then does not drop it).
-typedef struct { uint64_t taps[4]; unsigned count; uint64_t last_ms; } br_haptic_rhythm;
+// at most 500 ms apart and the taps so spaced began 600 ms or more before it (a quick flick of a few UI ticks is none); a
+// longer request (a long vibration's segment) ends the rhythm. br_haptic_rhythm_note records a request at now_ms and says
+// whether it is a tap of a rhythm (the floor of ONEIOS_HAPTIC_MIN_INTENSITY then does not drop it).
+typedef struct { uint64_t taps[4]; unsigned count; uint64_t last_ms, first_ms; } br_haptic_rhythm;
 bool br_haptic_rhythm_note(br_haptic_rhythm *r, uint64_t now_ms, uint32_t on_ms);
 // The evdev back end's device search: writes the node path of the first device whose EV_FF bits
 // have FF_PERIODIC. Returns 0 or -1.

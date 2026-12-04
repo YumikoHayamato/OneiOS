@@ -276,22 +276,30 @@ static void test_haptic(void)
 
   // 2026-12-04: a rhythm of taps (the Synchronized ringtone of run-gl6: a 20 ms tap every 80-250 ms, some with a second
   // request within 10 ms) is told from an isolated tick and from a long vibration's renewals
-  br_haptic_rhythm r = { { 0 }, 0, 0 };
+  br_haptic_rhythm r = { { 0 }, 0, 0, 0 };
   const uint64_t t0 = 843562;
   CHECK(!br_haptic_rhythm_note(&r, t0, 20));
   CHECK(!br_haptic_rhythm_note(&r, t0 + 84, 20));
   CHECK(!br_haptic_rhythm_note(&r, t0 + 214, 20));
   CHECK(!br_haptic_rhythm_note(&r, t0 + 219, 20));         // 5 ms later: the same tap
-  CHECK(br_haptic_rhythm_note(&r, t0 + 534, 20));          // the fourth tap: a rhythm
-  CHECK(br_haptic_rhythm_note(&r, t0 + 634, 20));
-  CHECK(!br_haptic_rhythm_note(&r, t0 + 1534, 20));        // 900 ms of nothing: a new count
-  CHECK(!br_haptic_rhythm_note(&r, t0 + 1634, 20) && !br_haptic_rhythm_note(&r, t0 + 1734, 20));
-  CHECK(br_haptic_rhythm_note(&r, t0 + 1834, 20));
-  CHECK(!br_haptic_rhythm_note(&r, t0 + 1934, 50));        // a long vibration's 50 ms segment ends it
-  CHECK(!br_haptic_rhythm_note(&r, t0 + 1974, 20) && !br_haptic_rhythm_note(&r, t0 + 2074, 20) &&
-        !br_haptic_rhythm_note(&r, t0 + 2174, 20) && br_haptic_rhythm_note(&r, t0 + 2274, 20));
+  CHECK(!br_haptic_rhythm_note(&r, t0 + 534, 20));         // the fourth tap, 534 ms after the first: not yet
+  CHECK(br_haptic_rhythm_note(&r, t0 + 634, 20));          // the fifth, 634 ms after it: a rhythm
+  CHECK(br_haptic_rhythm_note(&r, t0 + 719, 20) && br_haptic_rhythm_note(&r, t0 + 834, 20));
+  CHECK(!br_haptic_rhythm_note(&r, t0 + 1534, 20));        // 700 ms of nothing: a new count
+  CHECK(!br_haptic_rhythm_note(&r, t0 + 1634, 20) && !br_haptic_rhythm_note(&r, t0 + 1734, 20) &&
+        !br_haptic_rhythm_note(&r, t0 + 1834, 20) && !br_haptic_rhythm_note(&r, t0 + 1934, 20));
+  CHECK(br_haptic_rhythm_note(&r, t0 + 2134, 20));
+  CHECK(!br_haptic_rhythm_note(&r, t0 + 2234, 50));        // a long vibration's 50 ms segment ends it
+  CHECK(!br_haptic_rhythm_note(&r, t0 + 2274, 20) && !br_haptic_rhythm_note(&r, t0 + 2374, 20) &&
+        !br_haptic_rhythm_note(&r, t0 + 2474, 20) && !br_haptic_rhythm_note(&r, t0 + 2574, 20) &&
+        !br_haptic_rhythm_note(&r, t0 + 2674, 20) && !br_haptic_rhythm_note(&r, t0 + 2774, 20) &&
+        br_haptic_rhythm_note(&r, t0 + 2874, 20));
+  // a quick flick of UIKit ticks (5 in 320 ms), then a pause: never a rhythm
+  br_haptic_rhythm f = { { 0 }, 0, 0, 0 };
+  for (uint64_t t = 500000; t <= 500320; t += 80) CHECK(!br_haptic_rhythm_note(&f, t, 20));
+  CHECK(!br_haptic_rhythm_note(&f, 501000, 20));
   // the phantom pair of take23/run-gl6: a 20 ms tap, then renewals of 50 ms: never a rhythm
-  br_haptic_rhythm p = { { 0 }, 0, 0 };
+  br_haptic_rhythm p = { { 0 }, 0, 0, 0 };
   CHECK(!br_haptic_rhythm_note(&p, 1576688, 20) && !br_haptic_rhythm_note(&p, 1576693, 20) && !br_haptic_rhythm_note(&p, 1576708, 50));
   for (uint64_t t = 1576748; t < 1577303; t += 40) CHECK(!br_haptic_rhythm_note(&p, t, 50));
 
