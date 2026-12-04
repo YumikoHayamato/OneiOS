@@ -46,7 +46,7 @@ read in any other process; the usage added only to a GL process's multisampled c
 done, as before, with its reason in the log.
 
 diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
-index 9566f13..1429760 100755
+index 9566f13..f00859f 100755
 --- a/NativeBridgeMetalFrontend.mm
 +++ b/NativeBridgeMetalFrontend.mm
 @@ -1662,6 +1662,10 @@ static bool textureDescriptor(MTLTextureDescriptor *d,NmbTextureDescriptor *out)
@@ -114,7 +114,7 @@ index 9566f13..1429760 100755
   // one line for each kind of pass (the target's kind, what yInvert says, what is done), and the process's first eight passes
   static std::atomic<uint32_t> kinds{0};
   static std::atomic<int> first{0};
-@@ -6309,6 +6309,200 @@ uint64_t glProgramPassFacts(id encoder) {
+@@ -6309,6 +6309,202 @@ uint64_t glProgramPassFacts(id encoder) {
   if(!gGLPasses.load(std::memory_order_relaxed))return 0;
   return [(NSNumber *)objc_getAssociatedObject(encoder,&kGLPassKept) unsignedLongLongValue];
  }
@@ -283,6 +283,8 @@ index 9566f13..1429760 100755
 +  return;
 + }
 + if(r.sourceSlice){glProgramSayResolve(destination,r.inverted,@"NOT DONE: an attachment's array slice other than 0");return;}
++ // (the bridge would refuse to bind it: a texture made before the process was known as GL's, or one still memoryless)
++ if(!(source.usage&MTLTextureUsageShaderRead)){glProgramSayResolve(destination,r.inverted,@"NOT DONE: its attachment was made without ShaderRead");return;}
 + NSString *why=nil;
 + id<MTLRenderPipelineState> pipeline=glProgramResolvePipeline(destination.pixelFormat,source.sampleCount>1,&why);
 + if(!pipeline){glProgramSayResolve(destination,r.inverted,[@"NOT DONE: " stringByAppendingString:why?:@"?"]);return;}

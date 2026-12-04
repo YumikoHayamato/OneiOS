@@ -90,7 +90,7 @@ typedef struct {double originX,originY,width,height,znear,zfar;} MTLViewport;
 typedef struct {NSUInteger x,y,width,height;} MTLScissorRect;
 typedef NSUInteger MTLPixelFormat;
 @protocol MTLTexture
-@property(readonly) NSUInteger width,height,sampleCount; @property(readonly) MTLPixelFormat pixelFormat;
+@property(readonly) NSUInteger width,height,sampleCount,usage; @property(readonly) MTLPixelFormat pixelFormat;
 @end
 typedef struct {NSUInteger x,y,z;} MTLOrigin; typedef struct {NSUInteger width,height,depth;} MTLSize; typedef NSUInteger MTLBlitOption;
 static inline MTLOrigin MTLOriginMake(NSUInteger x,NSUInteger y,NSUInteger z) {return {x,y,z};}
