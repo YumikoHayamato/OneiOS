@@ -1163,11 +1163,22 @@ pub fn boot_script_with(l: &Label, seconds: u32, thp: bool, sha: &str, disks: Op
                         + &d
                             .media
                             .map(|m| {
-                                // the decoder's pool where the Image's media-host-pool says (crosvm's media_host@ node)
+                                // the decoder's pool where the Image's media-host-pool says (crosvm's media_host@ node); right
+                                // above the GPU's arena, it is spelled from the arena's address so that take23's choice of a
+                                // larger Image (which swaps the arena for $ARENA) moves it too
+                                let at = match d.gpu.as_ref() {
+                                    // the phone's mksh counts in 32 bits (0x1d3800000 + 8 MiB came out ffffffffd4000000):
+                                    // the sum on the arena's low 7 hex digits, the carry into the rest
+                                    Some(g) if m.host == g.drm_host + (g.drm_mib << 20) && (g.drm_mib << 20) < (1 << 28) => format!(
+                                        "A={:x}; h=${{A%???????}}; l=${{A#\"$h\"}}; s=$((0x$l + {})); mh=$(printf %x%07x $((0x${{h:-0}} + (s >> 28))) $((s & 0xfffffff))); mh=${{mh#${{mh%%[!0]*}}}}",
+                                        g.drm_host,
+                                        g.drm_mib << 20
+                                    ),
+                                    _ => format!("mh={:x}", m.host),
+                                };
                                 format!(
-                                    "  if [ \"$pool\" != bad ]; then if grep -q -F media_host@{x:x} $D/fdt.dtb; then echo \"video: crosvm's media_host pool is at 0x{x:x}, as the Image's media-host-pool ({mib} MiB)\"; \
-                                     else echo \"video: crosvm's tree has no media_host@{x:x}: stopped before the kernel's decoder starts\"; pool=bad; touch $D/stop.request; fi; fi\n",
-                                    x = m.host,
+                                    "  {at}; if [ \"$pool\" != bad ]; then if grep -q -F media_host@$mh $D/fdt.dtb; then echo \"video: crosvm's media_host pool is at 0x$mh, as the Image's media-host-pool ({mib} MiB)\"; \
+                                     else echo \"video: crosvm's tree has no media_host@$mh: stopped before the kernel's decoder starts\"; pool=bad; touch $D/stop.request; fi; fi\n",
                                     mib = m.mib
                                 )
                             })
@@ -1689,8 +1700,10 @@ pub fn vm_boot(adb: &Adb, image: &str, out: &str, o: &Options) -> Result<()> {
     }
     if let Some(d) = &disks {
         // --gpu: drm2kgsl's host arena at the RAM's top, the pool below it
+        // and the video decoder's pool (--media) above the GPU's arena, at the very top (xnuloader-crosvm's layout)
         let drm = d.gpu.as_ref().map(|g| g.drm_mib << 20).unwrap_or(0);
-        let pool = RAM_BASE + ((l.ram as u64) << 20) - drm - ((l.swiotlb as u64) << 20);
+        let media = d.media.map(|m| m.mib << 20).unwrap_or(0);
+        let pool = RAM_BASE + ((l.ram as u64) << 20) - media - drm - ((l.swiotlb as u64) << 20);
         if d.gpu.is_some() != l.gpu || (l.gpu && !l.shared) {
             bail!("{list} and the Image's label disagree about the GPU (or a GPU without the shared RAM): make both again");
         }
@@ -1736,7 +1749,14 @@ pub fn vm_boot(adb: &Adb, image: &str, out: &str, o: &Options) -> Result<()> {
             bail!("the Image's {} MiB: {} at most", l.ram, crate::take23::MAX_RAM_MIB);
         }
         // the same build but for the RAM: FILE.disks equal but for the two addresses that follow it
-        let shape = |text: &str| text.lines().filter(|l| !l.starts_with("pool ") && !l.starts_with("gpu ")).collect::<Vec<_>>().join("\n");
+        // (the decoder's pool moves with the RAM's top too: only its size has to match)
+        let shape = |text: &str| {
+            text.lines()
+                .filter(|l| !l.starts_with("pool ") && !l.starts_with("gpu "))
+                .map(|l| if l.starts_with("media ") { l.rsplitn(2, ' ').last().unwrap_or(l) } else { l })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         let main_text = fs::read_to_string(&list).unwrap_or_default();
         for path in &t23.larger {
             let more = fs::read(path).with_context(|| format!("cannot read {path}"))?;
@@ -1748,7 +1768,12 @@ pub fn vm_boot(adb: &Adb, image: &str, out: &str, o: &Options) -> Result<()> {
             let text2 = fs::read_to_string(format!("{path}.disks")).with_context(|| format!("no {path}.disks"))?;
             let d2 = parse_disks(&text2).with_context(|| format!("{path}.disks"))?;
             let drm = d2.gpu.as_ref().map(|g| g.drm_mib << 20).unwrap_or(0);
-            if shape(&text2) != shape(&main_text) || d2.pool != RAM_BASE + ((l2.ram as u64) << 20) - drm - ((l2.swiotlb as u64) << 20) {
+            let media = d2.media.map(|m| m.mib << 20).unwrap_or(0);
+            let media_above_arena = match (d2.media, d2.gpu.as_ref()) {
+                (Some(m), Some(g)) => m.host == g.drm_host + (g.drm_mib << 20),
+                _ => true,
+            };
+            if shape(&text2) != shape(&main_text) || !media_above_arena || d2.pool != RAM_BASE + ((l2.ram as u64) << 20) - media - drm - ((l2.swiotlb as u64) << 20) {
                 bail!("--image-larger {path}: its .disks is not {list} with the pool and the GPU's arena moved to its own RAM's top: not the same build");
             }
             if cands.iter().any(|c| c.ram == l2.ram) {
@@ -2305,7 +2330,17 @@ mod tests {
         let off = boot_script_with(&l, 3600, true, "ab12", Some(&d), false, true, &Tuning::DEFAULT);
         assert!(off.contains(" \\\n  --pre-alloc drm-host-mb=8,media-host-mb=192 \\\n"), "one --pre-alloc for both pools");
         assert!(!off.contains("--virtio-media"), "no device without --video-decoder");
-        assert!(off.contains("grep -q -F media_host@154000000 $D/fdt.dtb; then echo \"video: crosvm's media_host pool is at 0x154000000"));
+        // right above the GPU's arena: spelled from the arena's address (take23 swaps it for a larger Image's)
+        assert!(off.contains("A=153800000; h=${A%???????}; "));
+        assert!(off.contains("; if [ \"$pool\" != bad ]; then if grep -q -F media_host@$mh $D/fdt.dtb; then echo \"video: crosvm's media_host pool is at 0x$mh"));
+        // the 32-bit-safe sum, as the phone's shell runs it (carries included)
+        let line = off.lines().find(|l| l.contains("A=153800000")).unwrap();
+        let expr = &line[line.find("A=").unwrap()..line.find("; if [").unwrap()];
+        for (arena, want) in [("153800000", "154000000"), ("1d3800000", "1d4000000"), ("1dff00000", "1e0700000"), ("ff800000", "100000000")] {
+            let e = expr.replacen("A=153800000", &format!("A={arena}"), 1) + "; echo $mh";
+            let out = std::process::Command::new("sh").arg("-c").arg(&e).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), want, "{e}");
+        }
         assert!(off.contains("grep -q -F drm2kgsl_host@153800000 $D/fdt.dtb"), "the GPU's arena where the Image moved it");
         let on = boot_script_with(&l, 3600, true, "ab12", Some(&d), false, true, &Tuning { video_decoder: Some(2000), ..Tuning::DEFAULT });
         assert!(on.contains(" \\\n  --virtio-media kind=decoder,uid=2000 \\\n"));
@@ -3294,7 +3329,7 @@ ${boostv:+ --boost $boostv --boost-state $D/boost.state}${kl:+ --keys $kl --scre
         assert_eq!((d.gpu_intid, d.audio_intid, d.media.as_ref().map(|m| (m.mib, m.host))), (Some(36), Some((44, 8)), Some((192, 0x154000000))));
         let l = Label { ram: 2880, cpus: 1, swiotlb: 32, shared: true, gpu: true };
         let s = boot_script_with(&l, 900, true, "ab12", Some(&d), false, true, &Tuning { takeover: true, video_decoder: Some(2000), ..Tuning::DEFAULT });
-        let (gpu, snd, pool) = (s.find("gpu_irq() {"), s.find("snd_irq() {"), s.find("media_host@154000000"));
+        let (gpu, snd, pool) = (s.find("gpu_irq() {"), s.find("snd_irq() {"), s.find("media_host@$mh"));
         assert!(gpu.is_some() && snd.is_some() && pool.is_some(), "{s}");
         assert!(gpu < snd && snd < pool, "the checks in order: the GPU's line, the sound card's, the decoder's pool");
         assert!(s.contains(" \\\n  --virtio-media kind=decoder,uid=2000 \\\n"));
