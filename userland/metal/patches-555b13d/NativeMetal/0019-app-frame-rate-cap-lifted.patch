@@ -37,8 +37,10 @@ stage's address check finds every address in the hooks file; the plug-in's Objec
 headers. Not compiled with the SDK before this CI, not run on a phone.
 Run-gl8b (2026-12-05, phone): Geometry Dash stayed at 60 with no "OneiOS frame rate" line: its executable is arm64 (not
 arm64e), so the plug-in's arm64 slice ran and the cap's code was compiled for arm64e only; and its cocos2d-x link asked
-setPreferredFramesPerSecond: 60 ("kept: CCDirectorCaller asks 60..60, 60"), never frameInterval. Now: the cap's code runs in
-every arm64 app (the shared cache and its addresses are the same; ptrauth_strip does nothing there), and a CCDirectorCaller
+setPreferredFramesPerSecond: 60 ("kept: CCDirectorCaller asks 60..60, 60"), never frameInterval. Correction: the plug-in is
+arm64e only (NativeAdrenoMetal.build.json) and loads so in arm64 apps too, so the arm64e guard was not the reason; the guard
+is widened anyway (harmless). Now: every early return of the constructor in an app's process is logged ("OneiOS frame rate:
+NAME: passed over: WHY (ID or path)", "... off (oneios-120hz=0)"), so the next run says where Geometry Dash leaves, and a CCDirectorCaller
 link asking exactly 60 (cocos2d-x's default animationInterval, not the game's choice) gets the display's rate, logged
 "OneiOS frame rate: NAME: cocos2d-x's link (CCDirectorCaller) asked 60: given the display's rate". oneios-120hz=cap skips it
 as it skips frameInterval.
@@ -48,10 +50,10 @@ Removable: yes (ONEIOS_METAL_SKIP=app-frame-rate-cap-lifted).
 Risk: a third-party app's process only, and only when QuartzCore's words match. What changes for it is what the key changes.
 
 diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
-index c77d870..c5589ca 100755
+index c77d870..f5d7bda 100755
 --- a/NativeAdrenoMetalPlugin.mm
 +++ b/NativeAdrenoMetalPlugin.mm
-@@ -1210,3 +1210,127 @@ __attribute__((constructor)) static void oneiosDisplayLinks() {
+@@ -1210,3 +1210,138 @@ __attribute__((constructor)) static void oneiosDisplayLinks() {
      if (s) screenMadeOriginal = (Maker)method_setImplementation(s, (IMP)screenMade);
      os_log(OS_LOG_DEFAULT, "OneiOS display links: hooked (made %d fps 1 range 1)", makers);
  }
@@ -117,16 +119,18 @@ index c77d870..c5589ca 100755
 +        os_log(OS_LOG_DEFAULT, "OneiOS frame rate: %{public}s: a display link's frameInterval 1 at the display's rate", getprogname());
 +}
 +// The main bundle is a third party's app: an .app not of Apple's. Its identifier and what its Info.plist says of the key.
-+static bool thirdPartyApp(char *identifier, size_t size, const char **key) {
++static bool thirdPartyApp(char *identifier, size_t size, const char **key, const char **why) {
 +    CFBundleRef main = CFBundleGetMainBundle();
-+    if (!main) return false;
++    if (!main) { *why = "no main bundle"; return false; }
 +    CFURLRef url = CFBundleCopyBundleURL(main);
 +    char path[1024] = {};
 +    const bool app = url && CFURLGetFileSystemRepresentation(url, true, (UInt8 *)path, sizeof path) && strlen(path) > 4 &&
 +                     !strcmp(path + strlen(path) - 4, ".app");
 +    if (url) CFRelease(url);
 +    CFStringRef name = CFBundleGetIdentifier(main);
-+    if (!app || !name || !CFStringGetCString(name, identifier, (CFIndex)size, kCFStringEncodingUTF8)) return false;
++    if (!app) { *why = "the main bundle is not an .app"; snprintf(identifier, size, "%s", path); return false; }
++    if (!name || !CFStringGetCString(name, identifier, (CFIndex)size, kCFStringEncodingUTF8)) { *why = "no bundle identifier"; snprintf(identifier, size, "%s", path); return false; }
++    *why = "an Apple app";
 +    CFTypeRef said = CFBundleGetValueForInfoDictionaryKey(main, CFSTR("CADisableMinimumFrameDurationOnPhone"));
 +    *key = !said ? "none" : (CFGetTypeID(said) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)said)) ? "YES" : "not YES";
 +    return strncmp(identifier, "com.apple.", 10) != 0;
@@ -139,11 +143,20 @@ index c77d870..c5589ca 100755
 +    size_t size = sizeof(args) - 1;
 +    if (sysctlbyname("kern.bootargs", args, &size, nullptr, 0)) args[0] = 0;
 +    const char *mode = publish::bootArgToken(args, "oneios-120hz=");
-+    if (mode && !strncmp(mode, "oneios-120hz=0", 14) && (mode[14] == 0 || mode[14] == ' ')) return;
++    if (mode && !strncmp(mode, "oneios-120hz=0", 14) && (mode[14] == 0 || mode[14] == ' ')) {
++        os_log(OS_LOG_DEFAULT, "OneiOS frame rate: %{public}s: off (oneios-120hz=0)", getprogname());
++        return;
++    }
 +    const bool capOnly = mode && !strncmp(mode, "oneios-120hz=cap", 16) && (mode[16] == 0 || mode[16] == ' ');
 +    char identifier[256] = {};
 +    const char *key = "none";
-+    if (!thirdPartyApp(identifier, sizeof identifier, &key)) return;
++    const char *notApp = "";
++    if (!thirdPartyApp(identifier, sizeof identifier, &key, &notApp)) {
++        // run-gl8b: Geometry Dash showed no frame-rate line at all; an app's process says why it is passed over
++        if (strncmp(identifier, "com.apple.", 10) && strstr(identifier, ".app"))
++            os_log(OS_LOG_DEFAULT, "OneiOS frame rate: %{public}s: passed over: %{public}s (%{public}s)", getprogname(), notApp, identifier);
++        return;
++    }
 +// Every arm64 app, arm64e or not: an arm64 (non-arm64e) app (Geometry Dash, run-gl8b 2026-12-05: no "OneiOS frame rate" line
 +// at all) maps the same shared cache, so the same QuartzCore words and addresses; ptrauth_strip is a no-op there.
 +#if defined(__aarch64__) && !TARGET_OS_OSX
