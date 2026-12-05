@@ -35,16 +35,23 @@ PREF" lines say what the app asks.
 Tested: the words and addresses read in the 24A446 cache (ipsw dsc disass/dump; docs/gpu.md 7.1 has the commands); the
 stage's address check finds every address in the hooks file; the plug-in's Objective-C++ parsed by clang against stand-in
 headers. Not compiled with the SDK before this CI, not run on a phone.
+Run-gl8b (2026-12-05, phone): Geometry Dash stayed at 60 with no "OneiOS frame rate" line: its executable is arm64 (not
+arm64e), so the plug-in's arm64 slice ran and the cap's code was compiled for arm64e only; and its cocos2d-x link asked
+setPreferredFramesPerSecond: 60 ("kept: CCDirectorCaller asks 60..60, 60"), never frameInterval. Now: the cap's code runs in
+every arm64 app (the shared cache and its addresses are the same; ptrauth_strip does nothing there), and a CCDirectorCaller
+link asking exactly 60 (cocos2d-x's default animationInterval, not the game's choice) gets the display's rate, logged
+"OneiOS frame rate: NAME: cocos2d-x's link (CCDirectorCaller) asked 60: given the display's rate". oneios-120hz=cap skips it
+as it skips frameInterval.
 Applies only after: 0005-display-links-at-panel-rate.patch
 Switch: boot argument oneios-120hz=0: neither (Apple's 60 Hz cap and frameInterval, as before); oneios-120hz=cap: 1 only.
 Removable: yes (ONEIOS_METAL_SKIP=app-frame-rate-cap-lifted).
 Risk: a third-party app's process only, and only when QuartzCore's words match. What changes for it is what the key changes.
 
 diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
-index c77d870..def8955 100755
+index c77d870..c5589ca 100755
 --- a/NativeAdrenoMetalPlugin.mm
 +++ b/NativeAdrenoMetalPlugin.mm
-@@ -1210,3 +1210,105 @@ __attribute__((constructor)) static void oneiosDisplayLinks() {
+@@ -1210,3 +1210,127 @@ __attribute__((constructor)) static void oneiosDisplayLinks() {
      if (s) screenMadeOriginal = (Maker)method_setImplementation(s, (IMP)screenMade);
      os_log(OS_LOG_DEFAULT, "OneiOS display links: hooked (made %d fps 1 range 1)", makers);
  }
@@ -85,6 +92,23 @@ index c77d870..def8955 100755
 +namespace oneios_frame_rate {
 +static void (*intervalOriginal)(id, SEL, long);
 +static std::atomic<int> intervalsSaid{0};
++// cocos2d-x's link (CCDirectorCaller) asking exactly 60: cocos2d-x's own default (animationInterval 1/60), the iPhone's old
++// maximum, not a choice of the game's (run-gl8b: "OneiOS display links: GeometryJump kept: CCDirectorCaller asks 60..60, 60"
++// and no frameInterval call). Given the display's rate, as frameInterval 1 is. Any other class, any other number: as asked.
++static void (*cocosFpsOriginal)(id, SEL, long);
++static std::atomic<int> cocosSaid{0};
++static void cocosFps(id self, SEL selector, long asked) {
++    if (asked == 60) {
++        Class of = (Class)objc_getAssociatedObject(self, &oneios_display_links::classKey);
++        const char *name = of ? class_getName(of) : nullptr;
++        if (name && strstr(name, "CCDirectorCaller")) {
++            asked = 0;
++            if (cocosSaid.fetch_add(1) < 2)
++                os_log(OS_LOG_DEFAULT, "OneiOS frame rate: %{public}s: cocos2d-x's link (%{public}s) asked 60: given the display's rate", getprogname(), name);
++        }
++    }
++    cocosFpsOriginal(self, selector, asked);
++}
 +static void interval(id self, SEL selector, long asked) {
 +    intervalOriginal(self, selector, asked);
 +    if (asked > 1) return;
@@ -120,7 +144,9 @@ index c77d870..def8955 100755
 +    char identifier[256] = {};
 +    const char *key = "none";
 +    if (!thirdPartyApp(identifier, sizeof identifier, &key)) return;
-+#if defined(__arm64e__) && !TARGET_OS_OSX
++// Every arm64 app, arm64e or not: an arm64 (non-arm64e) app (Geometry Dash, run-gl8b 2026-12-05: no "OneiOS frame rate" line
++// at all) maps the same shared cache, so the same QuartzCore words and addresses; ptrauth_strip is a no-op there.
++#if defined(__aarch64__) && !TARGET_OS_OSX
 +    // QuartzCore's of 24A446: the reader's words at 0x1844c3f78 (token) and +0x10 (byte), the key's block's at 0x184509048
 +    const char *why = nullptr;
 +    if (void *start = dlsym(RTLD_DEFAULT, "CARenderServerStart")) {
@@ -149,4 +175,7 @@ index c77d870..def8955 100755
 +    Class link = objc_getClass("CADisplayLink");
 +    Method m = link ? class_getInstanceMethod(link, sel_registerName("setFrameInterval:")) : nullptr;
 +    if (m) intervalOriginal = (void (*)(id, SEL, long))method_setImplementation(m, (IMP)interval);
++    // after 0005's setter (its constructor runs first, earlier in this file): this wraps it
++    Method f = link ? class_getInstanceMethod(link, sel_registerName("setPreferredFramesPerSecond:")) : nullptr;
++    if (f) cocosFpsOriginal = (void (*)(id, SEL, long))method_setImplementation(f, (IMP)cocosFps);
 +}
